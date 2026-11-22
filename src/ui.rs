@@ -1954,7 +1954,10 @@ fn details(c: &mut C, s: &State, m: &mut Mem, i: usize, current: bool) {
         t.accent.alpha(0.14),
         t.accent,
     );
-    chip(c, PAD + w1 + 8., y, s.provider_name(), t.raised, t.muted);
+    let w2 = chip(c, PAD + w1 + 8., y, s.provider_name(), t.raised, t.muted);
+    if s.cli_saved.get(i).copied().unwrap_or(false) {
+        chip(c, PAD + w1 + w2 + 16., y, s.tr("Terminal"), t.accent2.alpha(0.14), t.accent2);
+    }
     if s.active == Some(i) {
         let label = s.tr("Active");
         let w = c.measure(label, font(11., 650)) + 16.;
@@ -2468,6 +2471,12 @@ fn general_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, 
             s.tr("Keyboard shortcut"),
             Some(s.tr("Ctrl + Alt + M opens Muisland")),
             s.settings.hotkey,
+        ),
+        (
+            Action::TerminalSwitch,
+            s.tr("Switch terminal Claude Code too"),
+            Some(s.tr("Uses each account's saved terminal sign-in")),
+            s.settings.cli_switch,
         ),
         (
             Action::Motion,

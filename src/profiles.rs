@@ -725,12 +725,19 @@ pub fn sign_in_another(saved_slot: usize, identity: &str) -> io::Result<()> {
     }
     Ok(())
 }
-/// Returns how many Code-tab sessions were shared, when sharing is on.
+/// Extra work done while Claude was closed for a switch.
+pub struct SwitchReport {
+    /// Code-tab sessions shared, when sharing is on.
+    pub shared: Option<crate::sessions::Shared>,
+    /// The terminal Claude Code, when switching it is on.
+    pub terminal: Option<crate::cli::Terminal>,
+}
 pub fn switch(
     index: usize,
     protect_local: bool,
     share_sessions: bool,
-) -> io::Result<Option<crate::sessions::Shared>> {
+    switch_terminal: bool,
+) -> io::Result<SwitchReport> {
     if is_current(index).unwrap_or(false) {
         return Err(io::Error::other("This account is already logged in."));
     }
@@ -761,10 +768,15 @@ pub fn switch(
             }
         )));
     }
-    // Best effort: a failure here must not undo a completed switch.
-    Ok(share_sessions
-        .then(|| crate::sessions::share(&dest, &base().ok()?.join("shared-sessions-replaced")).ok())
-        .flatten())
+    // Best effort: failures here must not undo a completed switch.
+    Ok(SwitchReport {
+        shared: share_sessions
+            .then(|| crate::sessions::share(&dest, &base().ok()?.join("shared-sessions-replaced")).ok())
+            .flatten(),
+        terminal: switch_terminal
+            .then(|| crate::cli::switch_to(index).ok())
+            .flatten(),
+    })
 }
 pub fn restore_backup() -> io::Result<()> {
     check_closed()?;
