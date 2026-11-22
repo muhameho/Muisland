@@ -115,6 +115,7 @@ pub enum Action {
     Add,
     Protect,
     ShareSessions,
+    TerminalSwitch,
     /// Copies the request that makes Cowork write HANDOFF.md before a switch.
     CopyHandoff,
     /// Copies the request that continues from HANDOFF.md after a switch.
@@ -159,6 +160,8 @@ pub struct SyncResult {
 pub struct State {
     pub settings: Settings,
     pub saved: Vec<bool>,
+    /// Claude accounts with a saved terminal (CLI) sign-in.
+    pub cli_saved: Vec<bool>,
     pub identities: Vec<Option<String>>,
     pub usage_errors: Vec<String>,
     pub active: Option<usize>,
@@ -618,6 +621,17 @@ pub fn notice(s: &mut State, title: &str, body: impl Into<String>, error: bool) 
     navigate(s, View::Notice(title.into(), body.into()), false);
 }
 pub fn refresh_slots(s: &mut State) {
+    s.cli_saved = s
+        .settings
+        .accounts
+        .iter()
+        .map(|a| {
+            !a.draft
+                && s.settings.provider == 0
+                && !s.preview
+                && profiles::account_dir(a.slot).is_ok_and(|d| crate::cli::saved_in(&d))
+        })
+        .collect();
     s.saved = (0..s.settings.accounts.len())
         .map(|i| {
             if s.settings.accounts[i].draft {
@@ -729,6 +743,7 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
     };
     let protect = s.settings.protect_local;
     let share = s.settings.share_sessions;
+    let terminal = s.settings.cli_switch;
     let handoff = (s.settings.provider == 0 && s.handoff_copied).then(|| {
         let folder = s
             .handoff_folders
@@ -870,10 +885,14 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
                 Op::Save(_) => {
                     profiles::save_and_reopen(slot, expected.as_deref().unwrap_or(""), &launch)
                         .map_err(|e| e.to_string())?;
+                    // The terminal's sign-in, if it is on this account, is kept too.
+                    if terminal {
+                        let _ = crate::cli::capture();
+                    }
                     Ok(Outcome::Done(op, tr("Account saved · Claude reopened")))
                 }
                 Op::Switch(_) => {
-                    let switched = profiles::switch(slot, protect, share);
+                    let switched = profiles::switch(slot, protect, share, terminal);
                     // Starting Claude through the link opens the Cowork handoff
                     // directly (a cold start, which also commits the prefilled text).
                     let reopened = match handoff.as_deref() {
@@ -882,19 +901,26 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
                         }
                         _ => launch.open(),
                     };
-                    let shared = switched.map_err(|e| e.to_string())?;
+                    let report = switched.map_err(|e| e.to_string())?;
                     reopened.map_err(|_| {
                         tr("Account switched, but Claude could not reopen. Open Claude manually.")
                     })?;
-                    let n = shared.map(|s| s.added + s.updated).unwrap_or(0);
-                    Ok(Outcome::Done(
-                        op,
-                        if n > 0 {
-                            tr("Switched · {n} Code sessions shared").replace("{n}", &n.to_string())
-                        } else {
-                            tr("Switched successfully")
-                        },
-                    ))
+                    let n = report.shared.map(|s| s.added + s.updated).unwrap_or(0);
+                    let mut message = if n > 0 {
+                        tr("Switched · {n} Code sessions shared").replace("{n}", &n.to_string())
+                    } else {
+                        tr("Switched successfully")
+                    };
+                    match report.terminal {
+                        Some(crate::cli::Terminal::Switched) => {
+                            message.push_str(&tr(" · terminal switched too"));
+                        }
+                        Some(crate::cli::Terminal::NotSaved) => {
+                            message.push_str(&tr(" · terminal: run claude /login once"));
+                        }
+                        None => {}
+                    }
+                    Ok(Outcome::Done(op, message))
                 }
                 Op::Rollback => {
                     let restored = profiles::restore_backup();
@@ -1449,6 +1475,10 @@ pub fn activate(s: &mut State, a: Action) {
             s.handoff_copied = false;
             s.handoff_folders.clear();
             s.handoff_since = None;
+        }
+        Action::TerminalSwitch => {
+            s.settings.cli_switch = !s.settings.cli_switch;
+            persist(s)
         }
         Action::ShareSessions => {
             s.settings.share_sessions = !s.settings.share_sessions;
@@ -2754,6 +2784,7 @@ pub fn initial(preview: bool, anchor: f32, top: i32) -> State {
         scale: settings.float_scale,
         settings,
         saved: Vec::new(),
+        cli_saved: Vec::new(),
         identities: Vec::new(),
         usage_errors: Vec::new(),
         active: if preview { Some(0) } else { None },

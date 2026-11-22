@@ -8,6 +8,8 @@ mod app;
 #[cfg(windows)]
 mod backup;
 #[cfg(windows)]
+mod cli;
+#[cfg(windows)]
 mod codex;
 #[cfg(windows)]
 mod gfx;
