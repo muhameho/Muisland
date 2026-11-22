@@ -251,6 +251,63 @@ class LinuxBackendTests(unittest.TestCase):
             service.settings["cli_switch"] = False
             self.assertIsNone(service.switch_cli(1))
 
+    @unittest.skipUnless(Path("/proc/self/cwd").exists(), "needs /proc")
+    def test_open_terminal_sessions_are_found_and_closed(self):
+        import shutil, subprocess
+        fake = self.root / "bin" / "claude"
+        fake.parent.mkdir()
+        shutil.copy("/bin/sleep", fake)
+        project = self.root / "project"
+        project.mkdir()
+        process = subprocess.Popen([str(fake), "60"], cwd=project)
+        try:
+            found = [s for s in backend.cli_sessions() if s[0] == process.pid]
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0][1], str(project))
+            self.assertTrue(backend.close_cli_sessions(found, timeout=5))
+            process.wait(timeout=5)
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+    def test_switch_stops_before_desktop_when_a_terminal_will_not_close(self):
+        service = backend.Service(vault=self.vault, network=False)
+        service.settings["claude"] = [{"slot": 1, "name": "A", "identity": "uuid-a"}]
+        service.vault.write_json(
+            service.snapshot_name("claude", 1),
+            {"config": {"oauth:tokenCache": "x"}, "files": {}},
+        )
+        session = (4242, "/work/a", "claude")
+        with patch.object(backend, "claude_executable", return_value="/bin/true"), patch.object(
+            backend, "claude_current_identity", return_value="uuid-b"
+        ), patch.object(backend, "cli_sessions", return_value=[session]), patch.object(
+            backend, "close_cli_sessions", return_value=False
+        ), patch.object(backend, "reopen_cli_sessions", return_value=[]) as reopen, patch.object(
+            backend, "close_claude"
+        ) as close_desktop:
+            state = service.handle("switch", {"slot": 1, "confirmed": True})
+        self.assertEqual(state["terminal_busy"], 1)
+        close_desktop.assert_not_called()
+        reopen.assert_called_once_with([])  # the open session was never closed
+        self.assertFalse(service.busy)
+
+    def test_terminal_reopens_in_each_folder_once(self):
+        calls = []
+        sessions = [(1, "/work/a", "/home/u/.local/bin/claude"), (2, "/work/a", "/x/claude"), (3, "/work/b", "claude")]
+        with patch.object(backend.shutil, "which", side_effect=lambda n: "/usr/bin/" + n if n == "gnome-terminal" else None), patch.object(
+            backend.subprocess, "Popen", side_effect=lambda cmd, **kw: calls.append((cmd, kw["cwd"]))
+        ):
+            self.assertEqual(backend.reopen_cli_sessions(sessions), [])
+        self.assertEqual(
+            calls,
+            [
+                (["gnome-terminal", "--working-directory=/work/a", "--", "/home/u/.local/bin/claude", "--continue"], "/work/a"),
+                (["gnome-terminal", "--working-directory=/work/b", "--", "claude", "--continue"], "/work/b"),
+            ],
+        )
+        with patch.object(backend.shutil, "which", return_value=None):
+            self.assertEqual(backend.reopen_cli_sessions(sessions[:1]), ["/work/a"])
+
     def test_backup_skips_caches_and_keeps_three(self):
         source = self.root / "claude"
         for folder in ("vm_bundles/claudevm.bundle", "Code Cache/js", "Service Worker/CacheStorage", "sessions"):

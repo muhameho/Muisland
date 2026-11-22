@@ -1556,6 +1556,11 @@
         "Start with desktop": "التشغيل مع سطح المكتب",
         "Starts with desktop": "يبدأ مع سطح المكتب",
         "Motion and startup": "الحركة والتشغيل",
+        "A terminal session is still open": "ما زالت جلسة في الطرفية مفتوحة",
+        "Nothing was switched yet. Close the Claude Code session in your terminal and try again, or switch only Claude Desktop now and keep the terminal on its current account.": "لم يتم التبديل بعد. أغلق جلسة Claude Code في الطرفية وحاول مرة أخرى، أو بدّل Claude Desktop فقط الآن واترك الطرفية على حسابها الحالي.",
+        "Desktop only": "Desktop فقط",
+        "Try again": "حاول مرة أخرى",
+        "{n} terminal Claude Code sessions will close and reopen in the same folders with claude --continue.": "ستُغلق {n} من جلسات Claude Code في الطرفية وتُفتح من جديد في نفس المجلدات بـ claude --continue.",
         "Puts the floating island back at the top of the screen.": "يعيد الجزيرة العائمة إلى أعلى الشاشة.",
         "Quit Muisland?": "إنهاء Muisland؟",
         "Quit": "إنهاء",
@@ -1932,6 +1937,10 @@
       function confirmPage() {
         const a = data.accounts.find((x) => x.slot === pending?.slot);
         const act = pending?.action;
+        if (act === "switch" && pending.terminalBusy) {
+          const copy = tr("Nothing was switched yet. Close the Claude Code session in your terminal and try again, or switch only Claude Desktop now and keep the terminal on its current account.");
+          return `<div class="dialog"><div class="badge warn">${ICON.info}</div><h2>${tr("A terminal session is still open")}</h2>${a ? `<p class="name">${esc(a.name)}</p>` : ""}<p class="copy">${esc(copy)}</p></div><div class="actions"><button class="btn" data-desktop-only ${data.busy ? "disabled" : ""}>${tr("Desktop only")}</button><button class="btn primary" data-confirm ${data.busy ? "disabled" : ""}>${tr("Try again")}</button></div>`;
+        }
         const addingAnother = act === "save" && data.provider === "claude" ? data.accounts.find((x) => x.active && x.saved && x.slot !== pending.slot && !a?.active) : null;
         const title = {
           save: addingAnother ? "Sign in to another account?" : "Save this account?",
@@ -1948,6 +1957,8 @@
         else if (act === "recover") copy = tr("Decrypt the latest local checkpoint into a separate folder. Claude’s live files will not be overwritten.");
         else if (addingAnother) copy = tr("Claude is signed in as {name}, which is already saved. Claude will close and reopen at its sign-in screen so you can sign in to a different account, then Save again. {name} is not signed out. Local tasks may stop and unsaved work may be lost.", { name: addingAnother.name });
         else copy = tr("Claude will close normally and reopen. Local tasks may stop and unsaved work may be lost. Nothing changes until you confirm.");
+        if (act === "switch" && data.provider === "claude" && data.cli_sessions > 0)
+          copy += " " + tr("{n} terminal Claude Code sessions will close and reopen in the same folders with claude --continue.", { n: num(data.cli_sessions) });
         const icon = { save: ICON.save, switch: ICON.swap, remove: ICON.trash, rollback: ICON.restore, recover: ICON.restore, quit: ICON.power }[act] || ICON.info;
         const tone = act === "remove" || act === "quit" ? "danger" : "";
         return `<div class="dialog"><div class="badge ${tone}">${icon}</div><h2>${tr(title)}</h2>${a ? `<p class="name">${esc(a.name)}</p>` : `<p class="name"></p>`}<p class="copy">${esc(copy)}</p></div><div class="actions"><button class="btn" data-cancel>${tr("Cancel")}</button><button class="btn ${tone === "danger" ? "danger" : "primary"}" data-confirm ${data.busy ? "disabled" : ""}>${tr(act === "quit" ? "Quit" : "Confirm")}</button></div>`;
@@ -2232,6 +2243,10 @@
           await command("discard");
           return go("home");
         }
+        if ("desktopOnly" in d) {
+          pending = { ...pending, desktopOnly: true };
+          d.confirm = "";
+        }
         if ("confirm" in d) {
           const op = pending;
           if (op.action === "quit") {
@@ -2240,8 +2255,16 @@
           }
           data.busy = true;
           render();
-          const result = await command(op.action, { slot: op.slot, confirmed: true });
+          const result = await command(op.action, { slot: op.slot, confirmed: true, desktop_only: !!op.desktopOnly });
           data.busy = false;
+          if (result?.terminal_busy) {
+            const open = result.terminal_busy;
+            // A one-off answer, not state: never let it stick to the next reply.
+            // (`result` and `data` are the same object here.)
+            delete data.terminal_busy;
+            pending = { action: op.action, slot: op.slot, terminalBusy: open };
+            return go("confirm");
+          }
           if (result) {
             const text = result.folder
               ? tr("Backup recovered to {folder}", { folder: result.folder })

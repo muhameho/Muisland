@@ -531,6 +531,106 @@ def cli_apply(snapshot):
     atomic(config_path, json.dumps(config, indent=2).encode())
 
 
+def cli_sessions():
+    """Open terminal Claude Code sessions: [(pid, working folder, executable)].
+
+    Claude Code holds its sign-in in memory and writes it back to its files, so
+    a session left open would both stay on the old account and undo a switch.
+    """
+    found = []
+    me = os.getpid()
+    for item in Path("/proc").iterdir():
+        if not item.name.isdigit() or int(item.name) == me:
+            continue
+        try:
+            if item.stat().st_uid != os.getuid():
+                continue
+            argv = [a.decode(errors="replace") for a in (item / "cmdline").read_bytes().split(b"\0") if a]
+            if not argv:
+                continue
+            exe = str((item / "exe").resolve())
+            lower = exe.lower()
+            # Claude Desktop (and its own bundled Claude Code) is handled separately.
+            if any(x in lower for x in ("/opt/claude", "/usr/lib/claude")):
+                continue
+            native = Path(argv[0]).name == "claude" or "/claude/versions/" in lower
+            npm = any("@anthropic-ai/claude-code" in a for a in argv[1:2])
+            if not (native or npm):
+                continue
+            cwd = os.readlink(item / "cwd")
+            found.append((int(item.name), cwd, exe if native else "claude"))
+        except (OSError, RuntimeError):
+            pass
+    return found
+
+
+def close_cli_sessions(sessions, timeout=10):
+    """Asks each session to exit (SIGTERM, which saves the conversation).
+    Returns True when all of them exited; nothing is force-killed."""
+    for pid, _, _ in sessions:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    def alive(pid):
+        # An exited process lingers as a zombie ("Z") until its parent reaps it.
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return False
+        return stat[stat.rfind(")") + 2 : stat.rfind(")") + 3] not in ("Z", "X")
+
+    deadline = time.monotonic() + timeout
+    pids = {pid for pid, _, _ in sessions}
+    while pids:
+        pids = {pid for pid in pids if alive(pid)}
+        if not pids:
+            return True
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.15)
+    return True
+
+
+def terminal_command(folder, executable):
+    """A terminal window in `folder` running `claude --continue`, or None."""
+    run = [executable, "--continue"]
+    if shutil.which("gnome-terminal"):
+        return ["gnome-terminal", "--working-directory=" + folder, "--", *run]
+    if shutil.which("konsole"):
+        return ["konsole", "--workdir", folder, "-e", *run]
+    if shutil.which("xfce4-terminal"):
+        return ["xfce4-terminal", "--working-directory=" + folder, "-x", *run]
+    if shutil.which("x-terminal-emulator"):
+        return ["x-terminal-emulator", "-e", *run]
+    return None
+
+
+def reopen_cli_sessions(sessions):
+    """Reopens one terminal per folder; returns the folders it could not open."""
+    missed = []
+    seen = set()
+    for _, folder, executable in sessions:
+        if folder in seen:
+            continue
+        seen.add(folder)
+        command = terminal_command(folder, executable)
+        try:
+            if command is None:
+                raise OSError("no terminal")
+            subprocess.Popen(
+                command,
+                cwd=folder,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            missed.append(folder)
+    return missed
+
+
 def claude_config():
     return json.loads((claude_dir() / "config.json").read_bytes())
 
@@ -1304,6 +1404,13 @@ class Service:
                     if k not in ("claude", "codex")
                 },
                 "busy": self.busy,
+                "cli_sessions": (
+                    len(cli_sessions())
+                    if p == "claude"
+                    and not self.preview
+                    and self.settings.get("cli_switch", True)
+                    else 0
+                ),
                 "usage_alert": (
                     {k: v for k, v in self.usage_alert.items() if k != "source"}
                     if self.usage_alert
@@ -1789,6 +1896,26 @@ class Service:
                         raise ValueError(
                             "This older saved profile is missing its browser session. Sign in to that account and Save it again with this version. The current Claude session was kept unchanged."
                         )
+                terminal_sessions = []
+                switch_terminal = (
+                    action == "switch"
+                    and self.settings.get("cli_switch", True)
+                    and not data.get("desktop_only")
+                )
+                if switch_terminal:
+                    terminal_sessions = cli_sessions()
+                    if terminal_sessions and not close_cli_sessions(terminal_sessions):
+                        # Nothing has changed yet: put back the sessions that did
+                        # close and let the user choose what to do.
+                        still = {pid for pid, _, _ in cli_sessions()}
+                        reopen_cli_sessions(
+                            [s for s in terminal_sessions if s[0] not in still]
+                        )
+                        state = self.state()
+                        state["terminal_busy"] = sum(
+                            1 for s in terminal_sessions if s[0] in still
+                        )
+                        return state
                 was_running = bool(claude_processes())
                 close_claude()
                 try:
@@ -1861,13 +1988,23 @@ class Service:
                                 encoded(previous),
                             )
                         restore_claude(auth, require_identity=action != "rollback")
-                        if action == "switch":
+                        if switch_terminal:
                             terminal = self.switch_cli(row["slot"])
+                            missed = (
+                                reopen_cli_sessions(terminal_sessions)
+                                if terminal_sessions
+                                else []
+                            )
                             if terminal == "not-saved":
                                 notice = (
                                     "Switched. The terminal Claude Code has no saved sign-in for "
                                     + row["name"]
                                     + " yet: run claude /login once with this account. Muisland keeps it from the next switch on."
+                                )
+                            elif missed:
+                                notice = (
+                                    "Switched, terminal included. Run claude --continue in: "
+                                    + ", ".join(missed)
                                 )
                 finally:
                     if was_running or action == "save":
