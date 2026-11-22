@@ -477,6 +477,60 @@ def claude_dir():
     )
 
 
+# The terminal Claude Code (`claude` CLI) signs in through two keys; only
+# those are saved per account and written back, every other setting is kept.
+CLI_TOKEN_KEY = "claudeAiOauth"
+CLI_ACCOUNT_KEY = "oauthAccount"
+
+
+def cli_paths():
+    base = os.environ.get("CLAUDE_CONFIG_DIR")
+    if base:
+        base = Path(base)
+        return base / ".credentials.json", base / ".claude.json"
+    return Path.home() / ".claude" / ".credentials.json", Path.home() / ".claude.json"
+
+
+def _json_object(path):
+    try:
+        value = json.loads(Path(path).read_bytes())
+    except FileNotFoundError:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError(f"{path} is not a JSON object")
+    return value
+
+
+def cli_current():
+    """(account uuid, snapshot) for the terminal's sign-in, or None."""
+    credentials_path, config_path = cli_paths()
+    credentials = _json_object(credentials_path)
+    config = _json_object(config_path)
+    token = (credentials or {}).get(CLI_TOKEN_KEY)
+    account = (config or {}).get(CLI_ACCOUNT_KEY)
+    if not isinstance(token, dict) or not isinstance(account, dict):
+        return None
+    uuid = account.get("accountUuid")
+    if not isinstance(uuid, str) or not uuid:
+        return None
+    return uuid, {CLI_TOKEN_KEY: token, CLI_ACCOUNT_KEY: account}
+
+
+def cli_apply(snapshot):
+    token = snapshot.get(CLI_TOKEN_KEY)
+    account = snapshot.get(CLI_ACCOUNT_KEY)
+    if not isinstance(token, dict) or not isinstance(account, dict):
+        raise ValueError("Saved terminal sign-in is damaged")
+    credentials_path, config_path = cli_paths()
+    # Read both before writing either, so a parse error changes nothing.
+    credentials = _json_object(credentials_path) or {}
+    config = _json_object(config_path) or {}
+    credentials[CLI_TOKEN_KEY] = token
+    config[CLI_ACCOUNT_KEY] = account
+    atomic(credentials_path, json.dumps(credentials, indent=2).encode())
+    atomic(config_path, json.dumps(config, indent=2).encode())
+
+
 def claude_config():
     return json.loads((claude_dir() / "config.json").read_bytes())
 
@@ -1106,6 +1160,7 @@ class Service:
             "auto_switch": False,
             "pause_for_work": True,
             "protect_local": False,
+            "cli_switch": True,
             "position": [100, 80],
             "settings_version": SETTINGS_VERSION,
             "claude": [],
@@ -1167,6 +1222,40 @@ class Service:
     def snapshot_name(self, p, slot):
         return f"{p}/account-{int(slot)}.bin"
 
+    def cli_name(self, slot):
+        return f"claude-cli/{int(slot)}.bin"
+
+    def capture_cli(self):
+        """Keep the terminal's current sign-in for the saved account it belongs to."""
+        if self.preview or not self.settings.get("cli_switch", True):
+            return
+        try:
+            found = cli_current()
+        except (ValueError, OSError):
+            return
+        if not found:
+            return
+        uuid, snapshot = found
+        for row in self.settings["claude"]:
+            if not row.get("draft") and row.get("identity") == uuid:
+                self.vault.write_json(self.cli_name(row["slot"]), snapshot)
+                return
+
+    def switch_cli(self, slot):
+        """Returns "switched", "not-saved", or None when off or failed."""
+        if self.preview or not self.settings.get("cli_switch", True):
+            return None
+        # Claude Code rotates refresh tokens: keep the leaving account's newest copy.
+        self.capture_cli()
+        name = self.cli_name(slot)
+        if not self.vault.exists(name):
+            return "not-saved"
+        try:
+            cli_apply(self.vault.read_json(name))
+        except (ValueError, OSError):
+            return None
+        return "switched"
+
     def current(self, p):
         if self.preview:
             return self.preview_current[p]
@@ -1191,6 +1280,10 @@ class Service:
                         "name": a["name"],
                         "usage": a.get("usage"),
                         "draft": a.get("draft", False),
+                        "terminal": p == "claude"
+                        and not self.preview
+                        and not a.get("draft")
+                        and self.vault.exists(self.cli_name(a["slot"])),
                         "saved": not a.get("draft")
                         and (
                             self.preview
@@ -1546,6 +1639,7 @@ class Service:
                     "circle",
                     "reduced_motion",
                     "protect_local",
+                    "cli_switch",
                     "circle_numbers",
                     "usage_alerts",
                     "auto_switch",
@@ -1736,6 +1830,7 @@ class Service:
                                 else None
                             ),
                         )
+                        self.capture_cli()
                     else:
                         if self.settings["protect_local"]:
                             self.vault.checkpoint(claude_dir())
@@ -1766,6 +1861,14 @@ class Service:
                                 encoded(previous),
                             )
                         restore_claude(auth, require_identity=action != "rollback")
+                        if action == "switch":
+                            terminal = self.switch_cli(row["slot"])
+                            if terminal == "not-saved":
+                                notice = (
+                                    "Switched. The terminal Claude Code has no saved sign-in for "
+                                    + row["name"]
+                                    + " yet: run claude /login once with this account. Muisland keeps it from the next switch on."
+                                )
                 finally:
                     if was_running or action == "save":
                         launch_claude(executable)

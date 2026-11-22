@@ -212,6 +212,45 @@ class LinuxBackendTests(unittest.TestCase):
         self.assertEqual((target / "config.json").read_text(), "local")
         self.assertEqual((source / "config.json").read_text(), "live")
 
+    def test_terminal_sign_in_follows_the_switch_and_keeps_other_settings(self):
+        home = self.root / "home"
+        (home / ".claude").mkdir(parents=True)
+        creds = home / ".claude" / ".credentials.json"
+        config = home / ".claude.json"
+        creds.write_text(json.dumps({"mcpOAuth": {"server": "keep"}}))
+        config.write_text(json.dumps({"projects": {"/x": {}}, "theme": "dark"}))
+
+        def sign_in(uuid, token):
+            c = json.loads(creds.read_text())
+            c["claudeAiOauth"] = {"accessToken": token}
+            creds.write_text(json.dumps(c))
+            k = json.loads(config.read_text())
+            k["oauthAccount"] = {"accountUuid": uuid}
+            config.write_text(json.dumps(k))
+
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": ""}), patch.object(
+            backend.Path, "home", return_value=home
+        ):
+            service = backend.Service(vault=self.vault, network=False)
+            service.settings["claude"] = [
+                {"slot": 1, "name": "A", "identity": "uuid-a"},
+                {"slot": 2, "name": "B", "identity": "uuid-b"},
+            ]
+            sign_in("uuid-a", "token-a")
+            service.capture_cli()
+            self.assertEqual(service.switch_cli(2), "not-saved")
+            sign_in("uuid-b", "token-b")
+            self.assertEqual(service.switch_cli(1), "switched")
+            self.assertEqual(json.loads(creds.read_text())["claudeAiOauth"]["accessToken"], "token-a")
+            self.assertEqual(json.loads(creds.read_text())["mcpOAuth"]["server"], "keep")
+            self.assertEqual(json.loads(config.read_text())["theme"], "dark")
+            self.assertEqual(oct(creds.stat().st_mode & 0o777), "0o600")
+            # B's sign-in was captured on the way out.
+            self.assertEqual(service.switch_cli(2), "switched")
+            self.assertEqual(json.loads(creds.read_text())["claudeAiOauth"]["accessToken"], "token-b")
+            service.settings["cli_switch"] = False
+            self.assertIsNone(service.switch_cli(1))
+
     def test_backup_skips_caches_and_keeps_three(self):
         source = self.root / "claude"
         for folder in ("vm_bundles/claudevm.bundle", "Code Cache/js", "Service Worker/CacheStorage", "sessions"):
