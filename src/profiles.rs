@@ -202,7 +202,25 @@ fn is_desktop_executable(path: &Path) -> bool {
     .iter()
     .any(|part| p.contains(part))
 }
-fn desktop_processes() -> io::Result<Vec<(u32, PathBuf)>> {
+fn is_codex_desktop(path: &Path) -> bool {
+    let Some(app) = path.parent() else {
+        return false;
+    };
+    let package = app
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    app.file_name()
+        .is_some_and(|v| v.eq_ignore_ascii_case("app"))
+        && package.starts_with("openai.codex_")
+        && package.ends_with("__2p2nqsd0c76g0")
+        && path.file_name().is_some_and(|v| {
+            v.eq_ignore_ascii_case("codex.exe") || v.eq_ignore_ascii_case("chatgpt.exe")
+        })
+}
+fn desktop_processes(codex: bool) -> io::Result<Vec<(u32, PathBuf)>> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
         System::{Diagnostics::ToolHelp::*, Threading::*},
@@ -215,7 +233,7 @@ fn desktop_processes() -> io::Result<Vec<(u32, PathBuf)>> {
         let result = (|| {
             let mut entry: PROCESSENTRY32W = std::mem::zeroed();
             entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-            let mut processes = Vec::new();
+            let mut candidates = Vec::new();
             let mut found = Process32FirstW(snapshot, &mut entry);
             while found != 0 {
                 let end = entry
@@ -223,27 +241,68 @@ fn desktop_processes() -> io::Result<Vec<(u32, PathBuf)>> {
                     .iter()
                     .position(|c| *c == 0)
                     .unwrap_or(entry.szExeFile.len());
-                if String::from_utf16_lossy(&entry.szExeFile[..end])
-                    .eq_ignore_ascii_case("claude.exe")
-                {
-                    let process =
-                        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID);
-                    if process.is_null() {
-                        return Err(io::Error::other("Cannot inspect a Claude process. Close Claude Desktop manually before retrying."));
-                    }
-                    let mut name = vec![0u16; 32768];
-                    let mut count = name.len() as u32;
-                    let ok = QueryFullProcessImageNameW(process, 0, name.as_mut_ptr(), &mut count);
-                    CloseHandle(process);
-                    if ok == 0 {
-                        return Err(io::Error::other("Cannot identify a Claude process safely."));
-                    }
-                    let path = PathBuf::from(String::from_utf16_lossy(&name[..count as usize]));
-                    if is_desktop_executable(&path) {
-                        processes.push((entry.th32ProcessID, path));
-                    }
+                let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
+                let matches = if codex {
+                    matches!(name.as_str(), "codex.exe" | "chatgpt.exe")
+                } else {
+                    name == "claude.exe"
+                };
+                if matches {
+                    candidates.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
                 }
                 found = Process32NextW(snapshot, &mut entry);
+            }
+            let mut processes = Vec::new();
+            let mut own_session = 0;
+            use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+            if codex && ProcessIdToSessionId(std::process::id(), &mut own_session) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            for (pid, parent, name) in &candidates {
+                if codex {
+                    let mut session = 0;
+                    if ProcessIdToSessionId(*pid, &mut session) == 0 || session != own_session {
+                        continue;
+                    }
+                    // Electron's sandboxed child processes have the same executable
+                    // name. The main process owns the desktop windows and launch identity.
+                    if candidates
+                        .iter()
+                        .any(|(id, _, exe)| id == parent && name == exe)
+                    {
+                        continue;
+                    }
+                }
+                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, *pid);
+                if process.is_null() {
+                    if codex && io::Error::last_os_error().raw_os_error() == Some(87) {
+                        continue;
+                    }
+                    if codex {
+                        return Err(io::Error::other(
+                            "Cannot inspect Codex Desktop. Close it manually and retry.",
+                        ));
+                    }
+                    return Err(io::Error::other("Cannot inspect a Claude process. Close Claude Desktop manually before retrying."));
+                }
+                let mut name = vec![0u16; 32768];
+                let mut count = name.len() as u32;
+                let ok = QueryFullProcessImageNameW(process, 0, name.as_mut_ptr(), &mut count);
+                CloseHandle(process);
+                if ok == 0 {
+                    return Err(io::Error::other(
+                        "Cannot identify the desktop process safely.",
+                    ));
+                }
+                let path = PathBuf::from(String::from_utf16_lossy(&name[..count as usize]));
+                let desktop = if codex {
+                    is_codex_desktop(&path)
+                } else {
+                    is_desktop_executable(&path)
+                };
+                if desktop {
+                    processes.push((*pid, path));
+                }
             }
             Ok(processes)
         })();
@@ -251,7 +310,7 @@ fn desktop_processes() -> io::Result<Vec<(u32, PathBuf)>> {
         result
     }
 }
-pub fn claude_launch_target() -> LaunchTarget {
+fn running_target(pid: u32, path: PathBuf) -> LaunchTarget {
     use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::*};
     #[link(name = "kernel32")]
     extern "system" {
@@ -261,32 +320,32 @@ pub fn claude_launch_target() -> LaunchTarget {
             id: *mut u16,
         ) -> i32;
     }
-    // The first running Desktop process decides how Claude is relaunched.
-    if let Some((pid, path)) = desktop_processes()
-        .ok()
-        .and_then(|processes| processes.into_iter().next())
-    {
-        {
-            unsafe {
-                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-                if !process.is_null() {
-                    let mut n = 0;
-                    GetApplicationUserModelId(process, &mut n, std::ptr::null_mut());
-                    if n > 1 && n < 4096 {
-                        let mut id = vec![0; n as usize];
-                        let ok = GetApplicationUserModelId(process, &mut n, id.as_mut_ptr());
-                        CloseHandle(process);
-                        if ok == 0 {
-                            let length = id.iter().position(|c| *c == 0).unwrap_or(id.len());
-                            return LaunchTarget::Store(String::from_utf16_lossy(&id[..length]));
-                        }
-                    } else {
-                        CloseHandle(process);
-                    }
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if !process.is_null() {
+            let mut n = 0;
+            GetApplicationUserModelId(process, &mut n, std::ptr::null_mut());
+            if n > 1 && n < 4096 {
+                let mut id = vec![0; n as usize];
+                let ok = GetApplicationUserModelId(process, &mut n, id.as_mut_ptr());
+                CloseHandle(process);
+                if ok == 0 {
+                    let length = id.iter().position(|c| *c == 0).unwrap_or(id.len());
+                    return LaunchTarget::Store(String::from_utf16_lossy(&id[..length]));
                 }
+            } else {
+                CloseHandle(process);
             }
-            return LaunchTarget::Executable(path);
         }
+    }
+    LaunchTarget::Executable(path)
+}
+pub fn claude_launch_target() -> LaunchTarget {
+    if let Some((pid, path)) = desktop_processes(false)
+        .ok()
+        .and_then(|list| list.into_iter().next())
+    {
+        return running_target(pid, path);
     }
     if let Ok(dir) = find_claude() {
         if dir
@@ -322,6 +381,10 @@ unsafe fn quit_menu_command(
         if [
             "exit",
             "quit",
+            "exit codex",
+            "quit codex",
+            "quit chatgpt",
+            "exit chatgpt",
             "exit claude",
             "quit claude",
             "خروج",
@@ -339,9 +402,33 @@ unsafe fn quit_menu_command(
     None
 }
 pub fn close_claude_for_save() -> io::Result<()> {
+    close_desktop(false)
+}
+pub fn close_codex_for_switch() -> io::Result<Option<LaunchTarget>> {
+    let Some((pid, path)) = desktop_processes(true)?.into_iter().next() else {
+        return Ok(None);
+    };
+    let target = running_target(pid, path);
+    close_desktop(true)?;
+    Ok(Some(target))
+}
+pub fn reopen_codex(target: &LaunchTarget) -> io::Result<()> {
+    if desktop_processes(true)?.is_empty() {
+        target.open()?;
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if !desktop_processes(true)?.is_empty() {
+                return Ok(());
+            }
+        }
+        return Err(io::Error::other("Codex Desktop did not start."));
+    }
+    Ok(())
+}
+fn close_desktop(codex: bool) -> io::Result<()> {
     use std::time::{Duration, Instant};
     use windows_sys::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
-    let processes = desktop_processes()?;
+    let processes = desktop_processes(codex)?;
     if processes.is_empty() {
         return Ok(());
     }
@@ -365,9 +452,9 @@ pub fn close_claude_for_save() -> io::Result<()> {
     let wait = |limit: Duration| -> io::Result<bool> {
         let deadline = Instant::now() + limit;
         loop {
-            if desktop_processes()?.is_empty() {
+            if desktop_processes(codex)?.is_empty() {
                 std::thread::sleep(Duration::from_millis(350));
-                if desktop_processes()?.is_empty() {
+                if desktop_processes(codex)?.is_empty() {
                     return Ok(true);
                 }
             }
@@ -380,10 +467,17 @@ pub fn close_claude_for_save() -> io::Result<()> {
     if wait(Duration::from_secs(15))? {
         return Ok(());
     }
+    if codex {
+        return Err(io::Error::other(
+            "Codex Desktop is still running. Quit it normally and retry.",
+        ));
+    }
     Err(io::Error::other("Claude is still running in its tray or finishing work. Quit it normally from its tray, then retry. No account files were changed and Muisland did not force-close it."))
 }
 pub fn claude_running() -> bool {
-    desktop_processes().map(|p| !p.is_empty()).unwrap_or(true)
+    desktop_processes(false)
+        .map(|p| !p.is_empty())
+        .unwrap_or(true)
 }
 fn check_closed() -> io::Result<()> {
     if claude_running() {
@@ -771,7 +865,9 @@ pub fn switch(
     // Best effort: failures here must not undo a completed switch.
     Ok(SwitchReport {
         shared: share_sessions
-            .then(|| crate::sessions::share(&dest, &base().ok()?.join("shared-sessions-replaced")).ok())
+            .then(|| {
+                crate::sessions::share(&dest, &base().ok()?.join("shared-sessions-replaced")).ok()
+            })
             .flatten(),
         terminal: switch_terminal
             .then(|| crate::cli::switch_to(index).ok())
@@ -926,6 +1022,20 @@ mod tests {
             serde_json::from_slice(&fs::read(claude.join("config.json")).unwrap()).unwrap();
         assert_eq!(config, serde_json::json!({"theme":"dark"}));
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn codex_desktop_filter_excludes_cli_and_separate_chatgpt_installations() {
+        let package =
+            Path::new(r"C:\Program Files\WindowsApps\OpenAI.Codex_26.0_x64__2p2nqsd0c76g0\app");
+        assert!(is_codex_desktop(&package.join("ChatGPT.exe")));
+        assert!(is_codex_desktop(&package.join("Codex.exe")));
+        assert!(!is_codex_desktop(&package.join(r"resources\codex.exe")));
+        assert!(!is_codex_desktop(Path::new(
+            r"C:\OpenAI\Codex\bin\123\codex.exe"
+        )));
+        assert!(!is_codex_desktop(Path::new(
+            r"C:\OpenAI.ChatGPT_1_x64__2p2nqsd0c76g0\app\ChatGPT.exe"
+        )));
     }
     #[test]
     fn desktop_process_filter_excludes_bundled_and_user_cli() {

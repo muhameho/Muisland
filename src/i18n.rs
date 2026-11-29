@@ -13,6 +13,20 @@ pub fn t(language: usize, en: &'static str) -> &'static str {
 
 fn arabic(en: &str) -> Option<&'static str> {
     Some(match en {
+        "Switch to {name}? If Codex Desktop is open, it will close and reopen. Running tasks may stop." => "التبديل إلى {name}؟ لو كان Codex مفتوحًا، سيُغلق ويُفتح مجددًا. قد تتوقف المهام الجارية.",
+        "Switch to {name}? Restart open Codex sessions to reload the sign-in." => "التبديل إلى {name}؟ أعد تشغيل جلسات Codex المفتوحة لتحميل تسجيل الدخول.",
+        "Switch to {name}? Claude may close and running tasks may stop." => "التبديل إلى {name}؟ قد يُغلق Claude وتتوقف المهام الجارية.",
+        "Open Codex" => "افتح Codex",
+        "Reopen Codex on switch" => "أعد فتح Codex عند التبديل",
+        "Remember for future one-click switches" => "احفظ الاختيار للتبديل بضغطة واحدة لاحقًا",
+        "Switch & reopen Codex" => "بدّل وأعد فتح Codex",
+        "New CLI sessions use this account. Reopening Desktop may interrupt work, and Desktop may keep its own login." => "تستخدم جلسات الطرفية الجديدة هذا الحساب. قد تتوقف المهام عند إعادة فتح التطبيق، وقد يحتفظ التطبيق بتسجيل دخوله.",
+        "Remind in 5 min" => "فكّرني بعد ٥ دقائق",
+        "Reminder in 5 minutes" => "سنذكّرك بعد ٥ دقائق",
+        "Switching Codex account…" => "جارٍ تبديل حساب Codex…",
+        "Switched to {name}" => "تم التبديل إلى {name}",
+        "Codex Desktop could not reopen. Try opening it again." => "تعذّر فتح تطبيق Codex. يمكنك إعادة المحاولة هنا.",
+        "Codex Desktop reopened" => "تمت إعادة فتح Codex",
         // Navigation and structure
         "Accounts" => "الحسابات",
         "Account details" => "تفاصيل الحساب",

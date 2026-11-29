@@ -30,6 +30,7 @@ pub struct Settings {
     pub share_sessions: bool,
     /// Switch the terminal Claude Code (`claude` CLI) together with Desktop.
     pub cli_switch: bool,
+    pub reopen_codex: bool,
     /// Folder of the Cowork task being handed off between accounts.
     pub handoff_folder: Option<String>,
     pub menu_scale: f32,
@@ -72,6 +73,7 @@ impl Default for Settings {
             protect_local: false,
             share_sessions: true,
             cli_switch: true,
+            reopen_codex: false,
             handoff_folder: None,
             menu_scale: 1.0,
             float_scale: 1.0,
@@ -144,6 +146,7 @@ impl Settings {
         }
         result.protect_local = v["protect_local"].as_bool().unwrap_or(false);
         result.share_sessions = v["share_sessions"].as_bool().unwrap_or(true);
+        result.reopen_codex = v["reopen_codex"].as_bool().unwrap_or(false);
         result.cli_switch = v["cli_switch"].as_bool().unwrap_or(true);
         result.handoff_folder = v["handoff_folder"]
             .as_str()
@@ -230,7 +233,7 @@ impl Settings {
         } else {
             (&self.other_accounts, &self.accounts)
         };
-        json!({"version":4,"accounts":rows(claude),"codex_accounts":rows(codex),"provider":self.provider,"theme":self.theme,"protect_local":self.protect_local,"share_sessions":self.share_sessions,"cli_switch":self.cli_switch,"handoff_folder":self.handoff_folder,"menu_scale":self.menu_scale,"float_scale":self.float_scale,"bubble_scale":self.bubble_scale,"circle":self.circle,"reduced_motion":self.reduced_motion,"circle_numbers":self.circle_numbers,"usage_alerts":self.usage_alerts,"session_threshold":self.session_threshold,"weekly_threshold":self.weekly_threshold,"auto_switch":self.auto_switch,"pause_for_work":self.pause_for_work,"language":self.language,"circle_metric":self.circle_metric,"tray":self.tray,"hotkey":self.hotkey,"show_island":self.show_island,"position":self.position.map(|(x,y)|json!([x,y]))})
+        json!({"version":4,"accounts":rows(claude),"codex_accounts":rows(codex),"provider":self.provider,"theme":self.theme,"protect_local":self.protect_local,"share_sessions":self.share_sessions,"reopen_codex":self.reopen_codex,"cli_switch":self.cli_switch,"handoff_folder":self.handoff_folder,"menu_scale":self.menu_scale,"float_scale":self.float_scale,"bubble_scale":self.bubble_scale,"circle":self.circle,"reduced_motion":self.reduced_motion,"circle_numbers":self.circle_numbers,"usage_alerts":self.usage_alerts,"session_threshold":self.session_threshold,"weekly_threshold":self.weekly_threshold,"auto_switch":self.auto_switch,"pause_for_work":self.pause_for_work,"language":self.language,"circle_metric":self.circle_metric,"tray":self.tray,"hotkey":self.hotkey,"show_island":self.show_island,"position":self.position.map(|(x,y)|json!([x,y]))})
     }
     pub fn select_provider(&mut self, provider: usize) {
         let provider = provider.min(1);
@@ -357,6 +360,7 @@ mod tests {
         settings.circle_metric = 2;
         settings.tray = false;
         settings.show_island = false;
+        settings.reopen_codex = true;
         settings.theme = 9;
         settings.position = Some((812.5, 40));
         let loaded = Settings::from_value(&settings.to_value());
@@ -368,11 +372,13 @@ mod tests {
             loaded.show_island,
             "the island cannot be hidden without a tray icon"
         );
+        assert!(loaded.reopen_codex);
         assert_eq!(loaded.theme, 9);
         assert_eq!(loaded.position, Some((812.5, 40)));
         let old = Settings::from_value(
             &json!({"version":2,"theme":3,"circle":false,"circle_numbers":false}),
         );
+        assert!(!old.reopen_codex);
         assert_eq!(old.theme, 3);
         assert!(
             old.circle && old.circle_numbers,
