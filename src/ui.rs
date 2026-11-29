@@ -1139,6 +1139,10 @@ fn draw_view(c: &mut C, s: &State, m: &mut Mem, view: &View) {
         View::Details(i) => details(c, s, m, *i, view == &s.view),
         View::Preferences => preferences(c, s, m),
         View::Section(i) => settings_section(c, s, m, *i),
+        View::CodexLaunch(title, body) => {
+            dialog(c, s, m, Icon::Warning, s.theme().warn, title, body, None);
+            confirm_buttons(c, s, m, s.tr("Open Codex"), Action::RetryCodex, false);
+        }
         View::Notice(title, body) => {
             let t = s.theme();
             let tone = if s.error && view == &s.view {
@@ -1161,7 +1165,7 @@ fn draw_view(c: &mut C, s: &State, m: &mut Mem, view: &View) {
         }
         View::SwitchConfirm(i) => {
             let body = s.tr(if s.settings.provider == 1 {
-                "Switch the Codex file sign-in? New CLI sessions use this account. Restart open sessions to reload. The Desktop host may keep its own login."
+                "New CLI sessions use this account. Reopening Desktop may interrupt work, and Desktop may keep its own login."
             } else {
                 "Confirm to open this saved account. If Claude is running, it will close first. Local tasks may stop and unsaved work may be lost."
             });
@@ -1175,8 +1179,26 @@ fn draw_view(c: &mut C, s: &State, m: &mut Mem, view: &View) {
                 body,
                 Some(*i),
             );
-            handoff_box(c, s, m);
-            confirm_buttons(c, s, m, s.tr("Confirm switch"), Action::Confirm, false);
+            if s.settings.provider == 1 {
+                toggle_row(
+                    c,
+                    s,
+                    m,
+                    CB - 126.,
+                    Action::ReopenCodex,
+                    s.tr("Reopen Codex on switch"),
+                    Some(s.tr("Remember for future one-click switches")),
+                    s.settings.reopen_codex,
+                );
+            } else {
+                handoff_box(c, s, m);
+            }
+            let label = if s.settings.provider == 1 && s.settings.reopen_codex {
+                s.tr("Switch & reopen Codex")
+            } else {
+                s.tr("Confirm switch")
+            };
+            confirm_buttons(c, s, m, label, Action::Confirm, false);
         }
         View::Confirm(op) => {
             let saving = matches!(op, app::Op::Save(_));
@@ -1257,7 +1279,12 @@ fn draw_view(c: &mut C, s: &State, m: &mut Mem, view: &View) {
                 .get(*i)
                 .map(|a| a.name.as_str())
                 .unwrap_or(s.tr("another account"));
-            let body = s.tr("Switch to {name}? Claude may close and running projects or unsaved work may stop. Muisland cannot reliably tell whether a task is idle. Codex sessions need a restart to use the new sign-in.").replace("{name}", name);
+            let prompt = match (s.settings.provider, s.settings.reopen_codex) {
+                (1, true) => "Switch to {name}? If Codex Desktop is open, it will close and reopen. Running tasks may stop.",
+                (1, false) => "Switch to {name}? Restart open Codex sessions to reload the sign-in.",
+                _ => "Switch to {name}? Claude may close and running tasks may stop.",
+            };
+            let body = s.tr(prompt).replace("{name}", name);
             dialog(
                 c,
                 s,
@@ -1309,7 +1336,26 @@ fn draw_view(c: &mut C, s: &State, m: &mut Mem, view: &View) {
                     );
                 }
             }
-            confirm_buttons(c, s, m, s.tr("Switch now"), Action::Confirm, false);
+            let y = CB - 48.;
+            for (x, w, action, label, style) in [
+                (PAD, 76., Action::Cancel, s.tr("Cancel"), Style::Secondary),
+                (
+                    PAD + 82.,
+                    134.,
+                    Action::Snooze,
+                    s.tr("Remind in 5 min"),
+                    Style::Secondary,
+                ),
+                (
+                    PAD + 222.,
+                    PW - 2. * PAD - 222.,
+                    Action::Confirm,
+                    s.tr("Switch now"),
+                    Style::Primary,
+                ),
+            ] {
+                button(c, s, m, r(x, y, w, 46.), action, label, style, None);
+            }
         }
     }
 }
@@ -2471,6 +2517,12 @@ fn general_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, 
             s.tr("Keyboard shortcut"),
             Some(s.tr("Ctrl + Alt + M opens Muisland")),
             s.settings.hotkey,
+        ),
+        (
+            Action::ReopenCodex,
+            s.tr("Reopen Codex on switch"),
+            Some(s.tr("Remember for future one-click switches")),
+            s.settings.reopen_codex,
         ),
         (
             Action::TerminalSwitch,

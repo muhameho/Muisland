@@ -63,6 +63,7 @@ pub enum View {
     Details(usize),
     Preferences,
     Notice(String, String),
+    CodexLaunch(String, String),
     Confirm(Op),
     SwitchConfirm(usize),
     Remove(usize, String),
@@ -116,6 +117,9 @@ pub enum Action {
     Protect,
     ShareSessions,
     TerminalSwitch,
+    ReopenCodex,
+    RetryCodex,
+    Snooze,
     /// Copies the request that makes Cowork write HANDOFF.md before a switch.
     CopyHandoff,
     /// Copies the request that continues from HANDOFF.md after a switch.
@@ -145,6 +149,8 @@ pub enum Action {
 }
 pub enum Outcome {
     Done(Op, String),
+    LaunchFailed(profiles::LaunchTarget, Option<usize>, String),
+    Reopened,
     NeedsClose(Op),
     NeedsSwitch(usize),
     Already(usize),
@@ -193,6 +199,8 @@ pub struct State {
     pub ring_session: Option<f64>,
     pub ring_weekly: Option<f64>,
     pub auto_due: Option<f32>,
+    retry_codex: Option<profiles::LaunchTarget>,
+    snoozed: std::collections::HashMap<(usize, usize), f32>,
     alerted: std::collections::HashSet<(usize, usize)>,
     mouse_was_down: bool,
     origin: (i32, i32),
@@ -743,6 +751,7 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
     };
     let protect = s.settings.protect_local;
     let share = s.settings.share_sessions;
+    let reopen = s.settings.reopen_codex;
     let terminal = s.settings.cli_switch;
     let handoff = (s.settings.provider == 0 && s.handoff_copied).then(|| {
         let folder = s
@@ -765,7 +774,9 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
     let (tx, rx) = mpsc::channel();
     s.worker = Some(rx);
     s.pending = Some(op);
-    let m = s.tr(if confirmed {
+    let m = s.tr(if confirmed && provider == 1 {
+        "Switching Codex account…"
+    } else if confirmed {
         "Closing Claude, then continuing…"
     } else {
         "Checking your account…"
@@ -832,19 +843,31 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
                 }
                 match op {
                     Op::Save(_) => codex::save(slot),
-                    Op::Switch(_) => codex::switch(slot),
+                    Op::Switch(i) => {
+                        let target = if reopen {
+                            profiles::close_codex_for_switch().map_err(|e| e.to_string())?
+                        } else {
+                            None
+                        };
+                        let switched = codex::switch(slot);
+                        let label = tr("Switched to {name}").replace("{name}", &names[i].1);
+                        if let Some(target) = target {
+                            if profiles::reopen_codex(&target).is_err() {
+                                let (account, message) = match switched {
+                                    Ok(()) => (Some(i), label),
+                                    Err(e) => (None, e.to_string()),
+                                };
+                                return Ok(Outcome::LaunchFailed(target, account, message));
+                            }
+                        }
+                        switched.map_err(|e| e.to_string())?;
+                        return Ok(Outcome::Done(op, label));
+                    }
                     Op::Rollback => codex::rollback(),
                     Op::Recover => Err(std::io::Error::other(tr("Codex switches only its sign-in cache. Chats and working folders are not moved or restored."))),
                 }
                 .map_err(|e| e.to_string())?;
-                return Ok(Outcome::Done(
-                    op,
-                    tr(if matches!(op, Op::Switch(_)) {
-                        "Codex sign-in switched · restart existing Codex sessions to reload"
-                    } else {
-                        "Codex sign-in saved"
-                    }),
-                ));
+                return Ok(Outcome::Done(op, tr("Codex sign-in saved")));
             }
             let launch = profiles::claude_launch_target();
             let expected = if matches!(op, Op::Save(_)) {
@@ -1015,6 +1038,13 @@ pub fn evaluate_limits(s: &mut State) {
         return;
     };
     let key = (s.settings.provider, s.settings.accounts[i].slot);
+    if let Some(&until) = s.snoozed.get(&key) {
+        if s.now() < until {
+            return;
+        }
+        s.snoozed.remove(&key);
+        s.alerted.remove(&key);
+    }
     if !threshold_hit(s, i) {
         s.alerted.remove(&key);
         return;
@@ -1394,7 +1424,46 @@ pub fn activate(s: &mut State, a: Action) {
                 remove_account(s, i);
             }
         }
-        Action::Switch(i) => begin(s, Op::Switch(i), false),
+        Action::Switch(i) => begin(
+            s,
+            Op::Switch(i),
+            s.settings.provider == 1 && s.settings.reopen_codex,
+        ),
+        Action::ReopenCodex => {
+            s.settings.reopen_codex = !s.settings.reopen_codex;
+            persist(s);
+        }
+        Action::Snooze => {
+            if matches!(s.view, View::AutoSwitch(_)) {
+                if let Some(i) = s.active {
+                    s.snoozed.insert(
+                        (s.settings.provider, s.settings.accounts[i].slot),
+                        s.now() + 300.,
+                    );
+                }
+                navigate(s, View::Home, true);
+                status(s, s.tr("Reminder in 5 minutes"), false);
+            }
+        }
+        Action::RetryCodex => {
+            if s.worker.is_none() {
+                if let Some(target) = s.retry_codex.clone() {
+                    let (tx, rx) = mpsc::channel();
+                    s.worker = Some(rx);
+                    let label = match &s.view {
+                        View::CodexLaunch(title, _) => title.clone(),
+                        _ => String::new(),
+                    };
+                    std::thread::spawn(move || {
+                        let result = match profiles::reopen_codex(&target) {
+                            Ok(()) => Outcome::Reopened,
+                            Err(_) => Outcome::LaunchFailed(target, None, label),
+                        };
+                        let _ = tx.send(Ok(result));
+                    });
+                }
+            }
+        }
         Action::Save(i) => begin(s, Op::Save(i), false),
         Action::Confirm => {
             let operation = match s.view {
@@ -1907,6 +1976,12 @@ unsafe fn frame(hwnd: HWND, s: &mut State) -> bool {
             }
         }
     }
+    if let Some(i) = s.active {
+        let key = (s.settings.provider, s.settings.accounts[i].slot);
+        if s.snoozed.get(&key).is_some_and(|due| t >= *due) {
+            evaluate_limits(s);
+        }
+    }
     let before_position = (s.anchor, s.top);
     if !s.open && GetAsyncKeyState(0x01) < 0 {
         if let Some((dx, dy, _)) = s.down {
@@ -2029,6 +2104,23 @@ unsafe fn frame(hwnd: HWND, s: &mut State) -> bool {
         let visible = s.open;
         let provider = s.provider_name();
         match result {
+            Ok(Outcome::LaunchFailed(target, switched, title)) => {
+                if let Some(i) = switched {
+                    s.active = Some(i);
+                    refresh_slots(s);
+                    s.polls.remove(&s.settings.accounts[i].slot);
+                    s.sync_next = 0.;
+                }
+                s.retry_codex = Some(target);
+                let body = s.tr("Codex Desktop could not reopen. Try opening it again.");
+                navigate(s, View::CodexLaunch(title, body.into()), false);
+                s.focus = Action::RetryCodex;
+            }
+            Ok(Outcome::Reopened) => {
+                s.retry_codex = None;
+                navigate(s, View::Home, true);
+                status(s, s.tr("Codex Desktop reopened"), false);
+            }
             Ok(Outcome::Already(i)) => {
                 s.active = Some(i);
                 let title = s.tr("Already logged in");
@@ -2102,7 +2194,7 @@ unsafe fn frame(hwnd: HWND, s: &mut State) -> bool {
                 notice(s, title, e, true);
             }
         }
-        if !visible {
+        if !visible && !matches!(s.view, View::CodexLaunch(..)) {
             s.open = false;
             s.previous = None;
             s.transition = 1.;
@@ -2814,6 +2906,8 @@ pub fn initial(preview: bool, anchor: f32, top: i32) -> State {
         ring_session: None,
         ring_weekly: None,
         auto_due: None,
+        retry_codex: None,
+        snoozed: Default::default(),
         alerted: Default::default(),
         mouse_was_down: false,
         origin: (0, 0),
@@ -3580,6 +3674,45 @@ mod tests {
         s.settings.accounts[1].usage.as_mut().unwrap().updated = accounts::now();
         s.settings.accounts[1].usage.as_mut().unwrap().weekly = None;
         assert_eq!(auto_target(&s), None);
+    }
+    #[test]
+    fn switch_dialogs_expose_reopen_snooze_and_launch_retry_in_both_languages() {
+        let mut s = sample();
+        select_provider(&mut s, 1);
+        for language in [0, 1] {
+            s.settings.language = language;
+            for (view, action) in [
+                (View::SwitchConfirm(1), Action::ReopenCodex),
+                (View::AutoSwitch(1), Action::Snooze),
+                (View::CodexLaunch("Work".into(), String::new()), Action::RetryCodex),
+            ] {
+                s.view = view;
+                open(&mut s);
+                let (x, y) = center_of(&s, action);
+                assert_eq!(hit(&s, x, y), action);
+            }
+        }
+    }
+    #[test]
+    fn snooze_cancels_countdown_and_rechecks_current_usage_after_five_minutes() {
+        let mut s = initial(true, 0., 0);
+        refresh_slots(&mut s);
+        s.active = Some(0);
+        s.settings.auto_switch = true;
+        s.settings.accounts[0].usage.as_mut().unwrap().session.as_mut().unwrap().used = 95.;
+        s.settings.accounts[1].usage.as_mut().unwrap().weekly.as_mut().unwrap().used = 20.;
+        s.settings.accounts[1].usage.as_mut().unwrap().session.as_mut().unwrap().used = 20.;
+        evaluate_limits(&mut s);
+        assert!(matches!(s.view, View::AutoSwitch(1)));
+        activate(&mut s, Action::Snooze);
+        let key = (s.settings.provider, s.settings.accounts[0].slot);
+        assert!((s.snoozed[&key] - s.now() - 300.).abs() < 1.);
+        assert!(s.auto_due.is_none());
+        evaluate_limits(&mut s);
+        assert_eq!(s.view, View::Home);
+        s.snoozed.insert(key, 0.);
+        evaluate_limits(&mut s);
+        assert!(matches!(s.view, View::AutoSwitch(1)));
     }
     #[test]
     fn alert_is_once_per_crossing_and_collapse_cancels_countdown() {
