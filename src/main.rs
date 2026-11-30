@@ -12,6 +12,10 @@ mod cli;
 #[cfg(windows)]
 mod codex;
 #[cfg(windows)]
+mod codex_desktop;
+#[cfg(windows)]
+mod desktop_tray;
+#[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
 mod handoff;
@@ -78,6 +82,13 @@ fn main() {
 
 #[cfg(windows)]
 fn main() {
+    if std::env::args().any(|a| a == "--open-codex-desktop") {
+        if let Err(e) = codex::open_desktop() {
+            eprintln!("Could not open Codex Desktop: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args().any(|a| a == "--check-codex-usage") {
         match codex::fetch_current() {
             Ok(u) => println!("{}", u.to_cache()),

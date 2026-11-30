@@ -46,7 +46,10 @@ fn read_object(path: &Path) -> io::Result<Option<Map<String, Value>>> {
     match fs::read(path) {
         Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
             Ok(Value::Object(map)) => Ok(Some(map)),
-            _ => Err(io::Error::other(format!("{} is not valid JSON", path.display()))),
+            _ => Err(io::Error::other(format!(
+                "{} is not valid JSON",
+                path.display()
+            ))),
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -105,7 +108,10 @@ pub fn apply_from(p: &Paths, store: &Path) -> io::Result<bool> {
     credentials.insert(TOKEN_KEY.into(), token.clone());
     config.insert(ACCOUNT_KEY.into(), account.clone());
     let pretty = |m: Map<String, Value>| serde_json::to_vec_pretty(&Value::Object(m));
-    profiles::write_atomic(&p.credentials, &pretty(credentials).map_err(io::Error::other)?)?;
+    profiles::write_atomic(
+        &p.credentials,
+        &pretty(credentials).map_err(io::Error::other)?,
+    )?;
     profiles::write_atomic(&p.config, &pretty(config).map_err(io::Error::other)?)?;
     Ok(true)
 }
@@ -140,6 +146,15 @@ pub fn switch_to(slot: usize) -> io::Result<Terminal> {
         Terminal::NotSaved
     })
 }
+pub fn current_identity() -> io::Result<Option<String>> {
+    Ok(current(&paths()?)?.map(|(id, _)| id))
+}
+pub fn is_current(slot: usize) -> bool {
+    profiles::account_identity(slot)
+        .ok()
+        .zip(current_identity().ok().flatten())
+        .is_some_and(|(a, b)| a == b)
+}
 
 #[cfg(test)]
 mod tests {
@@ -149,7 +164,10 @@ mod tests {
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "muisland-cli-{name}-{}",
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -163,11 +181,25 @@ mod tests {
     fn signed_in(p: &Paths, uuid: &str, token: &str) {
         fs::create_dir_all(p.credentials.parent().unwrap()).unwrap();
         let mut creds = read_object(&p.credentials).unwrap().unwrap_or_default();
-        creds.insert(TOKEN_KEY.into(), serde_json::json!({"accessToken": token, "refreshToken": format!("r-{token}")}));
-        fs::write(&p.credentials, serde_json::to_vec(&Value::Object(creds)).unwrap()).unwrap();
+        creds.insert(
+            TOKEN_KEY.into(),
+            serde_json::json!({"accessToken": token, "refreshToken": format!("r-{token}")}),
+        );
+        fs::write(
+            &p.credentials,
+            serde_json::to_vec(&Value::Object(creds)).unwrap(),
+        )
+        .unwrap();
         let mut config = read_object(&p.config).unwrap().unwrap_or_default();
-        config.insert(ACCOUNT_KEY.into(), serde_json::json!({"accountUuid": uuid, "emailAddress": format!("{uuid}@x")}));
-        fs::write(&p.config, serde_json::to_vec(&Value::Object(config)).unwrap()).unwrap();
+        config.insert(
+            ACCOUNT_KEY.into(),
+            serde_json::json!({"accountUuid": uuid, "emailAddress": format!("{uuid}@x")}),
+        );
+        fs::write(
+            &p.config,
+            serde_json::to_vec(&Value::Object(config)).unwrap(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -177,7 +209,11 @@ mod tests {
         // Other settings that must survive every switch.
         fs::create_dir_all(p.credentials.parent().unwrap()).unwrap();
         fs::write(&p.credentials, br#"{"mcpOAuth":{"server":"keep"}}"#).unwrap();
-        fs::write(&p.config, br#"{"projects":{"D:/x":{"allowedTools":[]}},"theme":"dark"}"#).unwrap();
+        fs::write(
+            &p.config,
+            br#"{"projects":{"D:/x":{"allowedTools":[]}},"theme":"dark"}"#,
+        )
+        .unwrap();
         let (a, b) = (temp("slot-a"), temp("slot-b"));
 
         signed_in(&p, "uuid-a", "token-a");
@@ -215,7 +251,10 @@ mod tests {
         fs::create_dir_all(p.credentials.parent().unwrap()).unwrap();
         fs::write(&p.credentials, br#"{"mcpOAuth":{}}"#).unwrap();
         fs::write(&p.config, br#"{"oauthAccount":{"accountUuid":"u"}}"#).unwrap();
-        assert!(current(&p).unwrap().is_none(), "no token means not signed in");
+        assert!(
+            current(&p).unwrap().is_none(),
+            "no token means not signed in"
+        );
         let _ = fs::remove_dir_all(home);
     }
 }

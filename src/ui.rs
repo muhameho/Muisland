@@ -297,19 +297,44 @@ fn icon(c: &C, kind: Icon, cx: f32, cy: f32, size: f32, col: Color, spin: f32) {
         Icon::Expand => c.polyline(&[p(-5., -2.5), p(0., 2.5), p(5., -2.5)], w, col, false),
         Icon::Power => {
             c.arc(cx, cy + 0.8 * k, 6.6 * k, w, 0.11 * TAU, 0.78 * TAU, col);
-            c.line(p(0., -8.).0, p(0., -8.).1, p(0., -0.5).0, p(0., -0.5).1, w, col);
+            c.line(
+                p(0., -8.).0,
+                p(0., -8.).1,
+                p(0., -0.5).0,
+                p(0., -0.5).1,
+                w,
+                col,
+            );
         }
         Icon::Copy => {
-            c.stroke(r(cx - 6. * k, cy - 3.5 * k, 9.5 * k, 11. * k), 2.2 * k, w, col);
+            c.stroke(
+                r(cx - 6. * k, cy - 3.5 * k, 9.5 * k, 11. * k),
+                2.2 * k,
+                w,
+                col,
+            );
             c.polyline(
-                &[p(-2.5, -4.), p(-2.5, -7.5), p(6.5, -7.5), p(6.5, 3.5), p(3.5, 3.5)],
+                &[
+                    p(-2.5, -4.),
+                    p(-2.5, -7.5),
+                    p(6.5, -7.5),
+                    p(6.5, 3.5),
+                    p(3.5, 3.5),
+                ],
                 w,
                 col,
                 false,
             );
         }
         Icon::Folder => c.polyline(
-            &[p(-7., -5.), p(-2.5, -5.), p(-0.8, -3.), p(7., -3.), p(7., 5.5), p(-7., 5.5)],
+            &[
+                p(-7., -5.),
+                p(-2.5, -5.),
+                p(-0.8, -3.),
+                p(7., -3.),
+                p(7., 5.5),
+                p(-7., 5.5),
+            ],
             w,
             col,
             true,
@@ -329,14 +354,49 @@ fn icon(c: &C, kind: Icon, cx: f32, cy: f32, size: f32, col: Color, spin: f32) {
         }
         Icon::Bell => {
             c.arc(cx, cy - 1. * k, 5.6 * k, w, -0.25 * TAU, 0.5 * TAU, col);
-            c.line(p(-5.6, -1.).0, p(-5.6, -1.).1, p(-5.6, 4.).0, p(-5.6, 4.).1, w, col);
-            c.line(p(5.6, -1.).0, p(5.6, -1.).1, p(5.6, 4.).0, p(5.6, 4.).1, w, col);
-            c.line(p(-7.6, 4.).0, p(-7.6, 4.).1, p(7.6, 4.).0, p(7.6, 4.).1, w, col);
-            c.line(p(-1.8, 7.).0, p(-1.8, 7.).1, p(1.8, 7.).0, p(1.8, 7.).1, w, col);
+            c.line(
+                p(-5.6, -1.).0,
+                p(-5.6, -1.).1,
+                p(-5.6, 4.).0,
+                p(-5.6, 4.).1,
+                w,
+                col,
+            );
+            c.line(
+                p(5.6, -1.).0,
+                p(5.6, -1.).1,
+                p(5.6, 4.).0,
+                p(5.6, 4.).1,
+                w,
+                col,
+            );
+            c.line(
+                p(-7.6, 4.).0,
+                p(-7.6, 4.).1,
+                p(7.6, 4.).0,
+                p(7.6, 4.).1,
+                w,
+                col,
+            );
+            c.line(
+                p(-1.8, 7.).0,
+                p(-1.8, 7.).1,
+                p(1.8, 7.).0,
+                p(1.8, 7.).1,
+                w,
+                col,
+            );
         }
         Icon::Shield => {
             c.polyline(
-                &[p(0., -8.), p(6.5, -5.5), p(6.5, 0.5), p(0., 7.8), p(-6.5, 0.5), p(-6.5, -5.5)],
+                &[
+                    p(0., -8.),
+                    p(6.5, -5.5),
+                    p(6.5, 0.5),
+                    p(0., 7.8),
+                    p(-6.5, 0.5),
+                    p(-6.5, -5.5),
+                ],
                 w,
                 col,
                 true,
@@ -344,7 +404,14 @@ fn icon(c: &C, kind: Icon, cx: f32, cy: f32, size: f32, col: Color, spin: f32) {
             c.polyline(&[p(-2.8, 0.), p(-0.6, 2.4), p(3.2, -2.2)], w, col, false);
         }
         // Minimize: a single bar, as in a window title bar.
-        Icon::Tray => c.line(p(-5.5, 1.).0, p(-5.5, 1.).1, p(5.5, 1.).0, p(5.5, 1.).1, w * 1.1, col),
+        Icon::Tray => c.line(
+            p(-5.5, 1.).0,
+            p(-5.5, 1.).1,
+            p(5.5, 1.).0,
+            p(5.5, 1.).1,
+            w * 1.1,
+            col,
+        ),
     }
 }
 /// The Muisland "M" mark.
@@ -1163,11 +1230,26 @@ fn draw_view(c: &mut C, s: &State, m: &mut Mem, view: &View) {
                 None,
             );
         }
+        View::CodexSetup => {
+            dialog(c, s, m, Icon::Swap, s.theme().accent, s.tr("Separate Codex Desktop sign-in?"),
+                s.tr("Codex Desktop will quit from the tray and reopen with its own sign-in home. Terminal keeps its account. Running Desktop tasks may stop."), None);
+            confirm_buttons(
+                c,
+                s,
+                m,
+                s.tr("Close & separate"),
+                Action::ConfirmCodexSetup,
+                false,
+            );
+        }
         View::SwitchConfirm(i) => {
-            let body = s.tr(if s.settings.provider == 1 {
-                "New CLI sessions use this account. Reopening Desktop may interrupt work, and Desktop may keep its own login."
-            } else {
-                "Confirm to open this saved account. If Claude is running, it will close first. Local tasks may stop and unsaved work may be lost."
+            let target = s.settings.switch_target();
+            let body = s.tr(match (s.settings.provider, target) {
+                (_, accounts::SwitchTarget::Terminal) => "Switch Terminal only. Desktop stays on its own account. Restart open terminal sessions to reload the sign-in.",
+                (1, accounts::SwitchTarget::Desktop) => "Switch Codex Desktop only. It will quit from the tray and reopen with its separate sign-in. Terminal keeps its account. Running tasks may stop.",
+                (1, _) => "Switch both Codex Desktop and Terminal. Desktop will quit from the tray and reopen. Restart open terminal sessions. Running tasks may stop.",
+                (0, accounts::SwitchTarget::Desktop) => "Switch Claude Desktop only. It will close and reopen. Terminal keeps its account. Running tasks may stop.",
+                _ => "Switch both Claude Desktop and Terminal. Desktop will close and reopen. Restart open terminal sessions. Running tasks may stop.",
             });
             dialog(
                 c,
@@ -1179,21 +1261,21 @@ fn draw_view(c: &mut C, s: &State, m: &mut Mem, view: &View) {
                 body,
                 Some(*i),
             );
-            if s.settings.provider == 1 {
+            if s.settings.provider == 1 && target.desktop() {
                 toggle_row(
                     c,
                     s,
                     m,
                     CB - 126.,
                     Action::ReopenCodex,
-                    s.tr("Reopen Codex on switch"),
-                    Some(s.tr("Remember for future one-click switches")),
+                    s.tr("Remember for future one-click switches"),
+                    None,
                     s.settings.reopen_codex,
                 );
-            } else {
+            } else if s.settings.provider == 0 && target.desktop() {
                 handoff_box(c, s, m);
             }
-            let label = if s.settings.provider == 1 && s.settings.reopen_codex {
+            let label = if s.settings.provider == 1 && target.desktop() {
                 s.tr("Switch & reopen Codex")
             } else {
                 s.tr("Confirm switch")
@@ -1279,9 +1361,9 @@ fn draw_view(c: &mut C, s: &State, m: &mut Mem, view: &View) {
                 .get(*i)
                 .map(|a| a.name.as_str())
                 .unwrap_or(s.tr("another account"));
-            let prompt = match (s.settings.provider, s.settings.reopen_codex) {
-                (1, true) => "Switch to {name}? If Codex Desktop is open, it will close and reopen. Running tasks may stop.",
-                (1, false) => "Switch to {name}? Restart open Codex sessions to reload the sign-in.",
+            let prompt = match (s.settings.provider, s.settings.switch_target()) {
+                (_, accounts::SwitchTarget::Terminal) => "Switch Terminal to {name}? Desktop keeps its account. Restart open terminal sessions.",
+                (1, _) => "Switch to {name}? If Codex Desktop is open, it will close and reopen. Running tasks may stop.",
                 _ => "Switch to {name}? Claude may close and running tasks may stop.",
             };
             let body = s.tr(prompt).replace("{name}", name);
@@ -1390,7 +1472,8 @@ fn handoff_box(c: &mut C, s: &State, m: &mut Mem) {
         )
     } else if names.is_empty() {
         (
-            s.tr("Waiting for HANDOFF.md… Switch once Cowork has saved it.").to_string(),
+            s.tr("Waiting for HANDOFF.md… Switch once Cowork has saved it.")
+                .to_string(),
             t.muted,
         )
     } else {
@@ -1400,7 +1483,12 @@ fn handoff_box(c: &mut C, s: &State, m: &mut Mem) {
             t.good,
         )
     };
-    c.paragraph(&line, r(b.x + 14., b.y + 36., b.w - 28., 40.), font(11.5, 450), tone);
+    c.paragraph(
+        &line,
+        r(b.x + 14., b.y + 36., b.w - 28., 40.),
+        font(11.5, 450),
+        tone,
+    );
     let half = (b.w - 24. - 8.) / 2.;
     button(
         c,
@@ -1573,7 +1661,16 @@ fn home(c: &mut C, s: &State, m: &mut Mem) {
             t.text,
             Align::Start,
         );
-        icon_button(c, s, m, r(b.right() - 40., b.y + 6., 32., 32.), Action::DismissHandoff, Icon::Close, 0., 0.);
+        icon_button(
+            c,
+            s,
+            m,
+            r(b.right() - 40., b.y + 6., 32., 32.),
+            Action::DismissHandoff,
+            Icon::Close,
+            0.,
+            0.,
+        );
         c.paragraph(
             &s.tr("The request is copied. In each Cowork window paste it with Ctrl+V, then press Enter.").replace("Ctrl+V", "Ctrl\u{2060}+\u{2060}V"),
             r(b.x + 14., b.y + 34., b.w - 28., 40.),
@@ -1583,7 +1680,13 @@ fn home(c: &mut C, s: &State, m: &mut Mem) {
         for (k, folder) in s.handoff_folders.iter().take(shown).enumerate() {
             let y = b.y + 76. + k as f32 * 40.;
             icon(c, Icon::Folder, b.x + 24., y + 16., 15., t.muted, 0.);
-            c.text(&folder_name(folder), r(b.x + 42., y + 6., b.w - 160., 20.), font(13., 600), t.text, Align::Start);
+            c.text(
+                &folder_name(folder),
+                r(b.x + 42., y + 6., b.w - 160., 20.),
+                font(13., 600),
+                t.text,
+                Align::Start,
+            );
             button(
                 c,
                 s,
@@ -1591,7 +1694,11 @@ fn home(c: &mut C, s: &State, m: &mut Mem) {
                 r(b.right() - 12. - 104., y, 104., 32.),
                 Action::OpenProject(k),
                 s.tr(if k == 0 { "Open again" } else { "Open" }),
-                if k == 0 { Style::Secondary } else { Style::Primary },
+                if k == 0 {
+                    Style::Secondary
+                } else {
+                    Style::Primary
+                },
                 None,
             );
         }
@@ -1619,7 +1726,10 @@ fn home(c: &mut C, s: &State, m: &mut Mem) {
             0.,
         );
         c.paragraph(
-            &s.tr("Cowork is open and the request is copied. Paste it with Ctrl+V, then press Enter.").replace("Ctrl+V", "Ctrl\u{2060}+\u{2060}V"),
+            &s.tr(
+                "Cowork is open and the request is copied. Paste it with Ctrl+V, then press Enter.",
+            )
+            .replace("Ctrl+V", "Ctrl\u{2060}+\u{2060}V"),
             r(b.x + 14., b.y + 34., b.w - 28., 40.),
             font(11.5, 400),
             t.muted,
@@ -1682,7 +1792,11 @@ fn home(c: &mut C, s: &State, m: &mut Mem) {
         return;
     }
     let note = if s.settings.provider == 1 {
-        Some(s.tr("Codex switches sign-ins; open sessions keep their work."))
+        Some(s.tr(match s.settings.switch_target() {
+            accounts::SwitchTarget::Terminal => "Switching: Terminal only",
+            accounts::SwitchTarget::Desktop => "Switching: Desktop only",
+            accounts::SwitchTarget::Both => "Switching: Desktop and Terminal",
+        }))
     } else {
         None
     };
@@ -1693,7 +1807,13 @@ fn home(c: &mut C, s: &State, m: &mut Mem) {
     let scroll = m.step_scroll(0);
     // Keyboard focus keeps rows in view.
     m.rows[0] = (0..n)
-        .map(|i| (Action::Switch(i), inset + i as f32 * (CARD_H + CARD_GAP), CARD_H))
+        .map(|i| {
+            (
+                Action::Switch(i),
+                inset + i as f32 * (CARD_H + CARD_GAP),
+                CARD_H,
+            )
+        })
         .collect();
     reveal(m, 0, region.h);
     let clip = c.map(region);
@@ -2002,7 +2122,14 @@ fn details(c: &mut C, s: &State, m: &mut Mem, i: usize, current: bool) {
     );
     let w2 = chip(c, PAD + w1 + 8., y, s.provider_name(), t.raised, t.muted);
     if s.cli_saved.get(i).copied().unwrap_or(false) {
-        chip(c, PAD + w1 + w2 + 16., y, s.tr("Terminal"), t.accent2.alpha(0.14), t.accent2);
+        chip(
+            c,
+            PAD + w1 + w2 + 16.,
+            y,
+            s.tr("Terminal"),
+            t.accent2.alpha(0.14),
+            t.accent2,
+        );
     }
     if s.active == Some(i) {
         let label = s.tr("Active");
@@ -2153,7 +2280,11 @@ fn category_summary(s: &State, i: u8) -> String {
         0 => format!(
             "{} · {}",
             theme_name(s, st.theme),
-            if st.language == 1 { "العربية" } else { "English" }
+            if st.language == 1 {
+                "العربية"
+            } else {
+                "English"
+            }
         ),
         1 => {
             let mut parts = vec![s.tr(if st.circle { "Circle" } else { "Pill" }).to_string()];
@@ -2174,7 +2305,11 @@ fn category_summary(s: &State, i: u8) -> String {
         2 => {
             let mut parts = Vec::new();
             if st.usage_alerts {
-                parts.push(format!("{} {}", s.session_label(), pct(st.session_threshold)));
+                parts.push(format!(
+                    "{} {}",
+                    s.session_label(),
+                    pct(st.session_threshold)
+                ));
                 parts.push(format!("{} {}", s.weekly_label(), pct(st.weekly_threshold)));
             }
             if st.auto_switch {
@@ -2249,7 +2384,13 @@ fn preferences(c: &mut C, s: &State, m: &mut Mem) {
             icon(c, ic, ix, b.cy(), 18., t.accent, 0.);
             let tx = b.x + 60.;
             let tw = b.w - 60. - 40.;
-            c.text(category_title(s, i), r(tx, b.y + 8., tw, 20.), font(14., 650), t.text, Align::Start);
+            c.text(
+                category_title(s, i),
+                r(tx, b.y + 8., tw, 20.),
+                font(14., 650),
+                t.text,
+                Align::Start,
+            );
             c.text(
                 &category_summary(s, i),
                 r(tx, b.y + 28., tw, 18.),
@@ -2300,7 +2441,14 @@ pub fn settings_section(c: &mut C, s: &State, m: &mut Mem, i: u8) {
     });
 }
 type RowFn<'a> = dyn Fn(Action, f32, f32, &mut Rows) + 'a;
-fn appearance_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, row: &RowFn) -> f32 {
+fn appearance_page(
+    c: &mut C,
+    s: &State,
+    m: &mut Mem,
+    mut y: f32,
+    rows: &mut Rows,
+    row: &RowFn,
+) -> f32 {
     let t = s.theme();
     y = section(c, s, y, s.tr("THEME"));
     let cols = 3.;
@@ -2376,7 +2524,13 @@ fn island_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, r
     let seg_x = PAD + 132.;
     let seg_w = PW - PAD - seg_x;
     let label_row = |c: &C, y: f32, label: &str| {
-        c.text(label, r(PAD, y, 128., 36.), font(13., 550), t.text, Align::Start);
+        c.text(
+            label,
+            r(PAD, y, 128., 36.),
+            font(13., 550),
+            t.text,
+            Align::Start,
+        );
     };
     let h = toggle_row(
         c,
@@ -2462,8 +2616,12 @@ fn alerts_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, r
     );
     row(Action::UsageAlerts, y, h, rows);
     y += h + 10.;
-    let session = s.tr("{label} alert at").replace("{label}", s.session_label());
-    let weekly = s.tr("{label} alert at").replace("{label}", s.weekly_label());
+    let session = s
+        .tr("{label} alert at")
+        .replace("{label}", s.session_label());
+    let weekly = s
+        .tr("{label} alert at")
+        .replace("{label}", s.weekly_label());
     for (a, label) in [
         (Action::SessionThreshold, session.as_str()),
         (Action::WeeklyThreshold, weekly.as_str()),
@@ -2498,7 +2656,14 @@ fn alerts_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, r
     );
     y + 20.
 }
-fn general_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, row: &RowFn) -> f32 {
+fn general_page(
+    c: &mut C,
+    s: &State,
+    m: &mut Mem,
+    mut y: f32,
+    rows: &mut Rows,
+    row: &RowFn,
+) -> f32 {
     let toggles: Vec<(Action, &str, Option<&str>, bool)> = vec![
         (
             Action::LaunchAtLogin,
@@ -2519,18 +2684,6 @@ fn general_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, 
             s.settings.hotkey,
         ),
         (
-            Action::ReopenCodex,
-            s.tr("Reopen Codex on switch"),
-            Some(s.tr("Remember for future one-click switches")),
-            s.settings.reopen_codex,
-        ),
-        (
-            Action::TerminalSwitch,
-            s.tr("Switch terminal Claude Code too"),
-            Some(s.tr("Uses each account's saved terminal sign-in")),
-            s.settings.cli_switch,
-        ),
-        (
             Action::Motion,
             s.tr("Remove animations"),
             Some(s.tr("Changes appear instantly")),
@@ -2542,6 +2695,65 @@ fn general_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, 
         row(a, y, h, rows);
         y += h + 8.;
     }
+    y = section(c, s, y + 8., s.tr("ACCOUNT SWITCHING"));
+    for (provider, label, selected) in [
+        (0, "Claude", s.settings.claude_switch_target),
+        (1, "Codex", s.settings.codex_switch_target),
+    ] {
+        c.text(
+            label,
+            r(PAD, y, PW - 2. * PAD, 22.),
+            font(13., 600),
+            s.theme().text,
+            Align::Start,
+        );
+        y += 28.;
+        let choices = [
+            (
+                s.tr("Terminal only"),
+                Action::SwitchTarget(provider, accounts::SwitchTarget::Terminal),
+            ),
+            (
+                s.tr("Desktop only"),
+                Action::SwitchTarget(provider, accounts::SwitchTarget::Desktop),
+            ),
+            (
+                s.tr("Both"),
+                Action::SwitchTarget(provider, accounts::SwitchTarget::Both),
+            ),
+        ];
+        let index = match selected {
+            accounts::SwitchTarget::Terminal => 0,
+            accounts::SwitchTarget::Desktop => 1,
+            accounts::SwitchTarget::Both => 2,
+        };
+        segmented(
+            c,
+            s,
+            m,
+            r(PAD, y, PW - 2. * PAD, 38.),
+            &choices,
+            index,
+            choices[0].1,
+        );
+        row(choices[0].1, y, 38., rows);
+        y += 54.;
+    }
+    c.paragraph(s.tr("Use Open Codex Desktop here or the Codex Desktop (Muisland) shortcut to keep Desktop and Terminal sign-ins separate."),
+        r(PAD, y, PW - 2. * PAD, 62.), font(11.5, 400), s.theme().muted);
+    y += 70.;
+    button(
+        c,
+        s,
+        m,
+        r(PAD, y, PW - 2. * PAD, 42.),
+        Action::OpenCodexDesktop,
+        s.tr("Open Codex Desktop"),
+        Style::Secondary,
+        None,
+    );
+    row(Action::OpenCodexDesktop, y, 42., rows);
+    y += 54.;
     y + 12.
 }
 fn backup_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, row: &RowFn) -> f32 {
@@ -2590,13 +2802,28 @@ fn backup_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, r
             s.tr("The latest {n} are kept; older ones are deleted automatically.")
                 .replace("{n}", &crate::backup::KEEP.to_string())
         );
-        y += 4. + c.paragraph(&note, r(PAD + 2., y, PW - 2. * PAD - 4., 60.), font(11.5, 400), t.muted);
+        y += 4.
+            + c.paragraph(
+                &note,
+                r(PAD + 2., y, PW - 2. * PAD - 4., 60.),
+                font(11.5, 400),
+                t.muted,
+            );
         y += 14.;
         for (a, label) in [
             (Action::Recover, s.tr("Restore latest backup to a folder")),
             (Action::OpenBackups, s.tr("Open backups folder")),
         ] {
-            button(c, s, m, r(PAD, y, PW - 2. * PAD, 42.), a, label, Style::Secondary, None);
+            button(
+                c,
+                s,
+                m,
+                r(PAD, y, PW - 2. * PAD, 42.),
+                a,
+                label,
+                Style::Secondary,
+                None,
+            );
             row(a, y, 42., rows);
             y += 50.;
         }
@@ -2622,12 +2849,14 @@ fn backup_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, r
     );
     row(Action::Rollback, y, 42., rows);
     y += 50.;
-    y + 2. + c.paragraph(
-        s.tr("Puts back the sign-in that was active before the last switch."),
-        r(PAD + 2., y, PW - 2. * PAD - 4., 40.),
-        font(11.5, 400),
-        t.muted,
-    ) + 12.
+    y + 2.
+        + c.paragraph(
+            s.tr("Puts back the sign-in that was active before the last switch."),
+            r(PAD + 2., y, PW - 2. * PAD - 4., 40.),
+            font(11.5, 400),
+            t.muted,
+        )
+        + 12.
 }
 
 // ------------------------------------------------------------- hover card

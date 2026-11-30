@@ -1,7 +1,7 @@
 //! Window, state machine and account operations for the Windows island.
 //! Drawing lives in `ui`; this module owns behaviour and timing.
 use crate::{
-    accounts::{self, Settings},
+    accounts::{self, Settings, SwitchTarget},
     anim::{approach, Spring},
     codex,
     gfx::{Gfx, Surface, R},
@@ -64,6 +64,7 @@ pub enum View {
     Preferences,
     Notice(String, String),
     CodexLaunch(String, String),
+    CodexSetup,
     Confirm(Op),
     SwitchConfirm(usize),
     Remove(usize, String),
@@ -116,7 +117,9 @@ pub enum Action {
     Add,
     Protect,
     ShareSessions,
-    TerminalSwitch,
+    SwitchTarget(usize, SwitchTarget),
+    OpenCodexDesktop,
+    ConfirmCodexSetup,
     ReopenCodex,
     RetryCodex,
     Snooze,
@@ -677,6 +680,7 @@ fn sync(s: &mut State) {
     s.sync_next = now + polling::IDENTITY_SECONDS;
     let network_allowed = s.network_allowed;
     let provider = s.settings.provider;
+    let target = s.settings.switch_target();
     let polls = s.polls.clone();
     let slots = s
         .identities
@@ -692,7 +696,9 @@ fn sync(s: &mut State) {
         let current = if preview {
             Some("preview-1".into())
         } else if provider == 1 {
-            codex::current_identity().ok()
+            codex::current_identity_for(target).ok()
+        } else if target == SwitchTarget::Terminal {
+            crate::cli::current_identity().ok().flatten()
         } else {
             usage::current_account_identity().ok()
         };
@@ -751,9 +757,10 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
     };
     let protect = s.settings.protect_local;
     let share = s.settings.share_sessions;
-    let reopen = s.settings.reopen_codex;
-    let terminal = s.settings.cli_switch;
-    let handoff = (s.settings.provider == 0 && s.handoff_copied).then(|| {
+    let target = s.settings.switch_target();
+    let terminal = target.terminal();
+    let desktop = target.desktop();
+    let handoff = (s.settings.provider == 0 && desktop && s.handoff_copied).then(|| {
         let folder = s
             .handoff_folders
             .first()
@@ -788,7 +795,9 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
         let result = (|| -> Result<Outcome, String> {
             if let Some(expected) = expected_source.as_ref() {
                 let current = if provider == 1 {
-                    codex::current_identity().ok()
+                    codex::current_identity_for(target).ok()
+                } else if target == SwitchTarget::Terminal {
+                    crate::cli::current_identity().ok().flatten()
                 } else {
                     usage::current_account_identity().ok()
                 };
@@ -800,9 +809,10 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
                 if (preview && active == Some(i))
                     || (!preview
                         && if provider == 1 {
-                            codex::is_current(slot)
+                            codex::is_current_for(slot, target)
                         } else {
-                            profiles::is_current(slot).unwrap_or(false)
+                            (!desktop || profiles::is_current(slot).unwrap_or(false))
+                                && (!terminal || crate::cli::is_current(slot))
                         })
                 {
                     return Ok(Outcome::Already(i));
@@ -812,6 +822,7 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
                 }
             }
             if provider == 0
+                && (!matches!(op, Op::Switch(_)) || desktop)
                 && !confirmed
                 && (matches!(op, Op::Rollback)
                     || (matches!(op, Op::Save(_) | Op::Switch(_))
@@ -829,7 +840,7 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
                 // Codex cannot be sent to a sign-in screen from here, so saving an
                 // account that another entry already holds would only duplicate it.
                 if matches!(op, Op::Save(_)) {
-                    if let Some(other) = codex::current_identity()
+                    if let Some(other) = codex::current_identity_for(target)
                         .ok()
                         .and_then(|id| codex::slot_holding(&id, slot))
                     {
@@ -842,32 +853,55 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
                     }
                 }
                 match op {
-                    Op::Save(_) => codex::save(slot),
+                    Op::Save(_) => codex::save_for(slot, target),
                     Op::Switch(i) => {
-                        let target = if reopen {
-                            profiles::close_codex_for_switch().map_err(|e| e.to_string())?
+                        let launch = if desktop {
+                            Some(codex::desktop_launch_target().map_err(|e| e.to_string())?)
                         } else {
                             None
                         };
-                        let switched = codex::switch(slot);
+                        if desktop {
+                            profiles::close_codex_for_switch().map_err(|e| e.to_string())?;
+                        }
+                        let switched = codex::switch_for(slot, target);
                         let label = tr("Switched to {name}").replace("{name}", &names[i].1);
-                        if let Some(target) = target {
-                            if profiles::reopen_codex(&target).is_err() {
+                        if let Some(launch) = launch {
+                            if profiles::reopen_codex(&launch).is_err() {
                                 let (account, message) = match switched {
                                     Ok(()) => (Some(i), label),
                                     Err(e) => (None, e.to_string()),
                                 };
-                                return Ok(Outcome::LaunchFailed(target, account, message));
+                                return Ok(Outcome::LaunchFailed(launch, account, message));
                             }
                         }
                         switched.map_err(|e| e.to_string())?;
                         return Ok(Outcome::Done(op, label));
                     }
-                    Op::Rollback => codex::rollback(),
+                    Op::Rollback => {
+                        let launch = if codex::rollback_touches_desktop().map_err(|e| e.to_string())? {
+                            let launch = codex::desktop_launch_target().map_err(|e| e.to_string())?;
+                            profiles::close_codex_for_switch().map_err(|e| e.to_string())?;
+                            Some(launch)
+                        } else { None };
+                        let restored = codex::rollback();
+                        if let Some(launch) = launch {
+                            if profiles::reopen_codex(&launch).is_err() {
+                                return Ok(Outcome::LaunchFailed(launch, None, restored.err().map(|e| e.to_string()).unwrap_or_else(|| tr("Previous sign-in restored"))));
+                            }
+                        }
+                        restored.map_err(|e| e.to_string())?;
+                        return Ok(Outcome::Done(op, tr("Previous sign-in restored")));
+                    },
                     Op::Recover => Err(std::io::Error::other(tr("Codex switches only its sign-in cache. Chats and working folders are not moved or restored."))),
                 }
                 .map_err(|e| e.to_string())?;
                 return Ok(Outcome::Done(op, tr("Codex sign-in saved")));
+            }
+            if matches!(op, Op::Switch(_)) && !desktop {
+                return match crate::cli::switch_to(slot).map_err(|e| e.to_string())? {
+                    crate::cli::Terminal::Switched => Ok(Outcome::Done(op, tr("Terminal account switched · restart open terminal sessions"))),
+                    crate::cli::Terminal::NotSaved => Err(tr("No terminal sign-in saved for this account. Sign in with claude /login, then save the account again.")),
+                };
             }
             let launch = profiles::claude_launch_target();
             let expected = if matches!(op, Op::Save(_)) {
@@ -1427,7 +1461,9 @@ pub fn activate(s: &mut State, a: Action) {
         Action::Switch(i) => begin(
             s,
             Op::Switch(i),
-            s.settings.provider == 1 && s.settings.reopen_codex,
+            s.settings.provider == 1
+                && s.settings.switch_target().desktop()
+                && s.settings.reopen_codex,
         ),
         Action::ReopenCodex => {
             s.settings.reopen_codex = !s.settings.reopen_codex;
@@ -1545,9 +1581,38 @@ pub fn activate(s: &mut State, a: Action) {
             s.handoff_folders.clear();
             s.handoff_since = None;
         }
-        Action::TerminalSwitch => {
-            s.settings.cli_switch = !s.settings.cli_switch;
-            persist(s)
+        Action::SwitchTarget(provider, target) => {
+            if s.worker.is_none() {
+                if provider == 1 {
+                    s.settings.codex_switch_target = target;
+                } else {
+                    s.settings.claude_switch_target = target;
+                }
+                s.generation += 1;
+                s.sync_next = 0.;
+                s.auto_due = None;
+                s.alerted.clear();
+                persist(s);
+            }
+        }
+        Action::OpenCodexDesktop | Action::ConfirmCodexSetup => {
+            if s.worker.is_none() && !s.preview {
+                if a == Action::OpenCodexDesktop
+                    && !profiles::codex_isolated_or_closed().unwrap_or(false)
+                {
+                    navigate(s, View::CodexSetup, false);
+                    s.focus = Action::Cancel;
+                    return;
+                }
+                let (tx, rx) = mpsc::channel();
+                s.worker = Some(rx);
+                std::thread::spawn(move || {
+                    let result = codex::open_desktop()
+                        .map(|_| Outcome::Reopened)
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(result);
+                });
+            }
         }
         Action::ShareSessions => {
             s.settings.share_sessions = !s.settings.share_sessions;
@@ -1663,18 +1728,26 @@ fn watch_handoffs(s: &mut State) {
 }
 /// Records project folders from the watchers while a handoff is in progress.
 pub fn collect_handoffs(s: &mut State) {
-    let Some(rx) = s.handoff_rx.as_ref() else { return };
+    let Some(rx) = s.handoff_rx.as_ref() else {
+        return;
+    };
     let paths: Vec<std::path::PathBuf> = rx.try_iter().collect();
     let Some(since) = s.handoff_since.filter(|_| s.handoff_copied) else {
         return;
     };
     for path in paths {
-        let Some(folder) = crate::handoff::project_folder(&path) else { continue };
+        let Some(folder) = crate::handoff::project_folder(&path) else {
+            continue;
+        };
         if !crate::handoff::fresh(&path, since) {
             continue;
         }
         let folder = folder.to_string_lossy().into_owned();
-        if !s.handoff_folders.iter().any(|f| f.eq_ignore_ascii_case(&folder)) {
+        if !s
+            .handoff_folders
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(&folder))
+        {
             s.handoff_folders.push(folder);
             s.dirty = true;
         }
@@ -1695,8 +1768,12 @@ fn pick_folder(s: &mut State) {
         .chain(std::iter::once(0))
         .collect();
     std::thread::spawn(move || {
-        use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
-        use windows_sys::Win32::UI::Shell::{SHBrowseForFolderW, SHGetPathFromIDListW, BROWSEINFOW};
+        use windows_sys::Win32::System::Com::{
+            CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED,
+        };
+        use windows_sys::Win32::UI::Shell::{
+            SHBrowseForFolderW, SHGetPathFromIDListW, BROWSEINFOW,
+        };
         let mut chosen = None;
         unsafe {
             CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as _);
@@ -1730,8 +1807,8 @@ fn copy_text(s: &State, text: &str) {
     if s.preview || s.hwnd.is_null() {
         return;
     }
-    use windows_sys::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
     use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
     use windows_sys::Win32::System::Memory::{GlobalAlloc, GMEM_MOVEABLE};
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
@@ -2175,7 +2252,10 @@ unsafe fn frame(hwnd: HWND, s: &mut State) -> bool {
                 }
                 if let Op::Switch(i) = op {
                     s.active = Some(i);
-                    if s.handoff_copied {
+                    if s.settings.provider == 0
+                        && s.settings.switch_target().desktop()
+                        && s.handoff_copied
+                    {
                         s.handoff_ready = true;
                         let text = s.tr(CONTINUE_REQUEST);
                         copy_text(s, text);
@@ -2488,7 +2568,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             s.picking = false;
             if let Some(Ok(Some(folder))) = s.folder_rx.take().map(|rx| rx.try_recv()) {
                 // A folder picked by hand also counts as a project of this handoff.
-                if s.handoff_copied && !s.handoff_folders.iter().any(|f| f.eq_ignore_ascii_case(&folder)) {
+                if s.handoff_copied
+                    && !s
+                        .handoff_folders
+                        .iter()
+                        .any(|f| f.eq_ignore_ascii_case(&folder))
+                {
                     s.handoff_folders.push(folder.clone());
                 }
                 s.settings.handoff_folder = Some(folder);
@@ -3126,6 +3211,8 @@ pub fn export_previews(folder: &std::path::Path) -> std::io::Result<()> {
         ("preferences", 4, 0),
         ("preferences-themes", 0, 0),
         ("preferences-arabic", 4, 1),
+        ("general-switching", 4, 0),
+        ("general-switching-arabic", 4, 1),
         ("usage-settings", 4, 0),
         ("island-settings", 4, 0),
         ("backup-settings", 4, 1),
@@ -3165,6 +3252,9 @@ pub fn export_previews(folder: &std::path::Path) -> std::io::Result<()> {
         s.ring_weekly = Some(46.);
         s.mem.instant = true;
         match name {
+            "general-switching" | "general-switching-arabic" => {
+                s.view = View::Section(3);
+            }
             "preferences" | "preferences-arabic" => s.view = View::Preferences,
             "preferences-themes" => s.view = View::Section(0),
             "island-settings" => s.view = View::Section(1),
@@ -3191,17 +3281,13 @@ pub fn export_previews(folder: &std::path::Path) -> std::io::Result<()> {
             "handoff-switch" => s.view = View::SwitchConfirm(1),
             "handoff-continue" => {
                 s.handoff_ready = true;
-                s.handoff_folders = vec![
-                    "D:\\muhammad\\projects\\crm".into(),
-                    "D:\\Muisland".into(),
-                ];
+                s.handoff_folders =
+                    vec!["D:\\muhammad\\projects\\crm".into(), "D:\\Muisland".into()];
             }
             "handoff-found" => {
                 s.handoff_copied = true;
-                s.handoff_folders = vec![
-                    "D:\\muhammad\\projects\\crm".into(),
-                    "D:\\Muisland".into(),
-                ];
+                s.handoff_folders =
+                    vec!["D:\\muhammad\\projects\\crm".into(), "D:\\Muisland".into()];
                 s.view = View::SwitchConfirm(1);
             }
             "handoff-arabic" => {
@@ -3249,6 +3335,10 @@ pub fn export_previews(folder: &std::path::Path) -> std::io::Result<()> {
             _ => {}
         }
         // Two layout passes: the first measures scroll extents.
+        if name.starts_with("general-switching") {
+            render_main_surface(&mut s).ok_or_else(|| std::io::Error::other("render"))?;
+            s.mem.scroll_by(1, 100000.);
+        }
         for _ in 0..2 {
             let surface =
                 render_main_surface(&mut s).ok_or_else(|| std::io::Error::other("render"))?;
@@ -3684,7 +3774,10 @@ mod tests {
             for (view, action) in [
                 (View::SwitchConfirm(1), Action::ReopenCodex),
                 (View::AutoSwitch(1), Action::Snooze),
-                (View::CodexLaunch("Work".into(), String::new()), Action::RetryCodex),
+                (
+                    View::CodexLaunch("Work".into(), String::new()),
+                    Action::RetryCodex,
+                ),
             ] {
                 s.view = view;
                 open(&mut s);
@@ -3699,9 +3792,30 @@ mod tests {
         refresh_slots(&mut s);
         s.active = Some(0);
         s.settings.auto_switch = true;
-        s.settings.accounts[0].usage.as_mut().unwrap().session.as_mut().unwrap().used = 95.;
-        s.settings.accounts[1].usage.as_mut().unwrap().weekly.as_mut().unwrap().used = 20.;
-        s.settings.accounts[1].usage.as_mut().unwrap().session.as_mut().unwrap().used = 20.;
+        s.settings.accounts[0]
+            .usage
+            .as_mut()
+            .unwrap()
+            .session
+            .as_mut()
+            .unwrap()
+            .used = 95.;
+        s.settings.accounts[1]
+            .usage
+            .as_mut()
+            .unwrap()
+            .weekly
+            .as_mut()
+            .unwrap()
+            .used = 20.;
+        s.settings.accounts[1]
+            .usage
+            .as_mut()
+            .unwrap()
+            .session
+            .as_mut()
+            .unwrap()
+            .used = 20.;
         evaluate_limits(&mut s);
         assert!(matches!(s.view, View::AutoSwitch(1)));
         activate(&mut s, Action::Snooze);
@@ -3777,6 +3891,41 @@ mod tests {
         assert_eq!(hit(&s, x, y), Action::ClaudeTab);
     }
     #[test]
+    fn general_switch_targets_remain_independent_and_are_reachable_in_both_languages() {
+        let mut s = sample();
+        activate(&mut s, Action::SwitchTarget(0, SwitchTarget::Terminal));
+        activate(&mut s, Action::SwitchTarget(1, SwitchTarget::Desktop));
+        assert_eq!(s.settings.claude_switch_target, SwitchTarget::Terminal);
+        assert_eq!(s.settings.codex_switch_target, SwitchTarget::Desktop);
+        for language in [0, 1] {
+            s.settings.language = language;
+            s.view = View::Section(3);
+            open(&mut s);
+            render_main_surface(&mut s).unwrap();
+            s.mem.scroll_by(1, 100000.);
+            render_main_surface(&mut s).unwrap();
+            render_main_surface(&mut s).unwrap();
+            for provider in [0, 1] {
+                for target in [
+                    SwitchTarget::Terminal,
+                    SwitchTarget::Desktop,
+                    SwitchTarget::Both,
+                ] {
+                    assert!(s
+                        .mem
+                        .hits
+                        .iter()
+                        .any(|(_, a)| *a == Action::SwitchTarget(provider, target)));
+                }
+            }
+            assert!(s
+                .mem
+                .hits
+                .iter()
+                .any(|(_, a)| *a == Action::OpenCodexDesktop));
+        }
+    }
+    #[test]
     fn settings_list_opens_every_category_and_back_returns_to_it() {
         let mut s = sample();
         s.view = View::Preferences;
@@ -3794,7 +3943,10 @@ mod tests {
         activate(&mut s, Action::Back);
         assert!(matches!(s.view, View::Preferences));
         activate(&mut s, Action::Category(4));
-        assert!(s.backup.is_some(), "the backup page reads the folder summary");
+        assert!(
+            s.backup.is_some(),
+            "the backup page reads the folder summary"
+        );
         activate(&mut s, Action::Preferences);
         assert!(matches!(s.view, View::Home));
     }
@@ -3914,13 +4066,16 @@ mod tests {
     #[test]
     fn detected_handoff_folders_are_collected_once_and_cleared() {
         let mut s = initial(true, 0., 0);
-        let dir = std::env::current_dir().unwrap().join("target").join(format!(
-            "handoff-collect-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join(format!(
+                "handoff-collect-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
         std::fs::create_dir_all(&dir).unwrap();
         let (tx, rx) = mpsc::channel();
         s.handoff_rx = Some(rx);
@@ -3942,7 +4097,10 @@ mod tests {
         assert!(link.ends_with("D%3A%5CMy%20Work%5C%D8%B4%D8%BA%D9%84"));
         assert_eq!(cowork_link(Some("x"), None), "claude://cowork/new?q=x");
         // What the app opens: the folder only, no prompt (so no caution note).
-        assert_eq!(cowork_link(None, Some("C:\\w")), "claude://cowork/new?folder=C%3A%5Cw");
+        assert_eq!(
+            cowork_link(None, Some("C:\\w")),
+            "claude://cowork/new?folder=C%3A%5Cw"
+        );
         assert_eq!(cowork_link(None, Some("")), "claude://cowork/new");
     }
     #[test]
@@ -3974,7 +4132,10 @@ mod tests {
         activate(&mut s, Action::ToTray);
         assert!(!s.open);
         assert!(!s.island_visible());
-        assert!(s.settings.show_island, "minimizing does not change the preference");
+        assert!(
+            s.settings.show_island,
+            "minimizing does not change the preference"
+        );
         assert!(s.settings.tray);
         restore_from_tray(&mut s);
         assert!(s.island_visible());
@@ -3987,7 +4148,10 @@ mod tests {
         assert!(!s.settings.tray);
         activate(&mut s, Action::ShowIsland);
         assert!(!s.settings.show_island);
-        assert!(s.settings.tray, "hiding the island turns the tray icon back on");
+        assert!(
+            s.settings.tray,
+            "hiding the island turns the tray icon back on"
+        );
     }
     #[test]
     fn view_transitions_track_direction() {
