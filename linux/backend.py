@@ -7,6 +7,7 @@ try:
 except ImportError:
     tomllib = None
 from pathlib import Path, PurePosixPath
+import codex_desktop
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives import padding
@@ -289,7 +290,7 @@ class Vault:
 
 
 def codex_home():
-    return Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+    return codex_desktop.terminal_home()
 
 
 def file_store_policy(text):
@@ -306,8 +307,8 @@ def file_store_policy(text):
     return True
 
 
-def require_file_store():
-    config = codex_home() / "config.toml"
+def require_file_store(home=None):
+    config = (home if home is not None else codex_home()) / "config.toml"
     if config.exists() and not file_store_policy(config.read_text()):
         raise ValueError(
             "Codex uses keyring/auto/ephemeral credentials. Muisland will not change that storage policy."
@@ -1227,6 +1228,76 @@ THEME_DEFAULT = 4
 SETTINGS_VERSION = 3
 
 
+def share_code_sessions(folder, vault):
+    """Share the newest Code-tab list entries; keep replaced files encrypted."""
+    root = Path(folder) / "claude-code-sessions"
+    if not root.is_dir() or root.is_symlink():
+        return 0
+    import uuid
+    def folders(parent):
+        found = []
+        for child in parent.iterdir():
+            try:
+                if str(uuid.UUID(child.name)) == child.name.lower() and child.is_dir() and not child.is_symlink():
+                    found.append(child)
+            except ValueError:
+                pass
+        return sorted(found)
+    destinations = [org for account in folders(root) for org in folders(account)]
+    newest = {}
+    for destination in destinations:
+        for path in destination.glob("local_*.json"):
+            if not path.is_file() or path.is_symlink() or path.stat().st_size > 8 * 1024 * 1024 or len(path.name) > 127:
+                continue
+            when = path.stat().st_mtime_ns
+            if path.name not in newest or newest[path.name][1] < when:
+                newest[path.name] = (path, when)
+    copied = 0
+    for destination in destinations:
+        for name, (source, when) in newest.items():
+            target = destination / name
+            if target == source or target.is_symlink() or (target.exists() and target.stat().st_mtime_ns >= when):
+                continue
+            if target.exists():
+                vault.write("shared-sessions-replaced/" + secrets.token_hex(12) + ".bin", target.read_bytes())
+            atomic(target, source.read_bytes())
+            os.utime(target, ns=(when, when))
+            copied += 1
+    return copied
+
+
+HANDOFF_REQUEST = "I'm about to switch Claude accounts and continue this task in a new Cowork session. Save a file named HANDOFF.md at the top level of the folder you are working in (not in a subfolder), with: the goal; what is done (which files changed and where); what is left, as a checklist; important decisions and constraints; and any commands or links needed to continue. Make it self-contained so a new session can continue without this conversation. Reply only once the file is saved."
+CONTINUE_REQUEST = "Read HANDOFF.md in this folder and continue the task from where it stopped. First summarize the current state in two lines, then carry on with the next unchecked item, and update HANDOFF.md as you finish items."
+
+
+def cowork_link(folder):
+    path = Path(folder).expanduser().resolve(strict=True)
+    if not path.is_dir():
+        raise ValueError("Choose an existing project folder")
+    return "claude://cowork/new?" + urllib.parse.urlencode({"folder":str(path)})
+
+
+def discover_handoffs(since, roots=None, max_entries=30000):
+    """Bounded, opt-in project discovery; never traverse hidden state or symlinks."""
+    found = []
+    deadline = time.monotonic() + 3
+    count = 0
+    for root in roots or [Path.home()]:
+        for folder, dirs, files in os.walk(root, followlinks=False):
+            dirs[:] = [name for name in dirs if not name.startswith(".") and name not in ("node_modules", "target", "venv", "__pycache__", "snap") and not (Path(folder)/name).is_symlink()]
+            count += len(dirs) + len(files)
+            if count > max_entries or time.monotonic() > deadline:
+                return found
+            if "HANDOFF.md" in files:
+                path = Path(folder) / "HANDOFF.md"
+                try:
+                    if not path.is_symlink() and path.is_file() and path.stat().st_mtime + 2 >= since:
+                        found.append(str(Path(folder).resolve()))
+                except OSError:
+                    pass
+    return found
+
+
 class Service:
     def __init__(self, preview=False, vault=None, network=True):
         self.preview = preview
@@ -1261,6 +1332,14 @@ class Service:
             "pause_for_work": True,
             "protect_local": False,
             "cli_switch": True,
+            "claude_switch_target": "both",
+            "codex_switch_target": "both",
+            "reopen_codex": False,
+            "share_sessions": True,
+            "tray": True,
+            "hotkey": True,
+            "show_island": True,
+            "handoff_folder": None,
             "position": [100, 80],
             "settings_version": SETTINGS_VERSION,
             "claude": [],
@@ -1269,6 +1348,8 @@ class Service:
         if not preview and self.vault.exists("settings.bin"):
             stored = self.vault.read_json("settings.bin")
             self.settings.update(stored)
+            self.settings["claude_switch_target"] = stored.get("claude_switch_target", "both" if stored.get("cli_switch", True) else "desktop")
+            self.settings["codex_switch_target"] = stored.get("codex_switch_target", "terminal")
             if int(stored.get("settings_version", 0) or 0) < SETTINGS_VERSION:
                 # The redesign makes the circle with a live percentage the
                 # default; apply it once, then respect the user's choice.
@@ -1277,6 +1358,10 @@ class Service:
                 self.settings["settings_version"] = SETTINGS_VERSION
         for obsolete in ("bubble_style", "bubble_density"):
             self.settings.pop(obsolete, None)
+        for provider in ("claude", "codex"):
+            key = provider + "_switch_target"
+            if self.settings.get(key) not in ("terminal", "desktop", "both"):
+                self.settings[key] = "both"
         if not preview:
             for provider in ("claude", "codex"):
                 for row in self.settings[provider]:
@@ -1325,9 +1410,146 @@ class Service:
     def cli_name(self, slot):
         return f"claude-cli/{int(slot)}.bin"
 
+    def switch_target(self, provider=None):
+        return self.settings[(provider or self.settings["provider"]) + "_switch_target"]
+
+    def switches_terminal(self, provider=None):
+        return self.switch_target(provider) in ("terminal", "both")
+
+    def switches_desktop(self, provider=None):
+        return self.switch_target(provider) in ("desktop", "both")
+
+    def codex_current_home(self):
+        if self.switches_desktop("codex") and (codex_desktop.home() / ".muisland-ready").is_file() and codex_desktop.isolated_or_closed():
+            return codex_desktop.home()
+        return codex_home()
+
+    def account_is_current(self, provider, row):
+        identity = row.get("identity")
+        if not identity or identity != self.current(provider):
+            return False
+        if self.preview or self.switch_target(provider) != "both":
+            return True
+        try:
+            terminal = codex_identity(json.loads((codex_home() / "auth.json").read_bytes())) if provider == "codex" else (cli_current() or (None,))[0]
+            return identity == terminal and (provider != "codex" or codex_desktop.isolated_or_closed())
+        except (ValueError, OSError, RuntimeError):
+            return False
+
+    def replace_codex_auth(self, homes, values, keep_backup=True):
+        previous = []
+        for name, folder in homes:
+            require_file_store(folder)
+            path = folder / "auth.json"
+            old = path.read_bytes() if path.exists() else None
+            previous.append((name, path, old))
+        written = []
+        try:
+            for (name, path, old), value in zip(previous, values):
+                if value is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    codex_identity(json.loads(value))
+                    atomic(path, value)
+                written.append((path, old))
+            if keep_backup:
+                self.vault.write_json("codex/previous-targets.bin", [{"home":name, "auth":base64.b64encode(old).decode() if old is not None else None} for name, _, old in previous])
+        except Exception:
+            for path, old in reversed(written):
+                if old is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    atomic(path, old)
+            raise
+
+    def operate_codex(self, action, row):
+        if action == "save":
+            folder = self.codex_current_home()
+            require_file_store(folder)
+            first = (folder / "auth.json").read_bytes()
+            identity = codex_identity(json.loads(first))
+            if first != (folder / "auth.json").read_bytes():
+                raise ValueError("Codex refreshed its login while saving. Retry.")
+            duplicate = next((a for a in self.settings["codex"] if a is not row and a.get("identity") == identity and not a.get("draft")), None)
+            if duplicate:
+                raise ValueError("This Codex account is already saved as " + duplicate["name"] + ". Sign in to another account, then Save again.")
+            self.vault.save_profile(self.snapshot_name("codex", row["slot"]), first)
+            row.update(draft=False, identity=identity, usage=None)
+            return ""
+        if action == "rollback" and self.vault.exists("codex/previous-targets.bin"):
+            backup = self.vault.read_json("codex/previous-targets.bin")
+            names = [item["home"] for item in backup]
+            if not names or len(names) != len(set(names)) or any(name not in ("desktop", "terminal") for name in names):
+                raise ValueError("Invalid Codex switch backup")
+            values = [base64.b64decode(item["auth"], validate=True) if item["auth"] is not None else None for item in backup]
+        else:
+            names = [name for name in ("desktop", "terminal") if (self.switches_desktop("codex") if name == "desktop" else self.switches_terminal("codex"))] if action == "switch" else ["terminal"]
+            saved = self.vault.read("codex/previous.bin" if action == "rollback" else self.snapshot_name("codex", row["slot"]))
+            codex_identity(json.loads(saved))
+            values = [saved for _ in names]
+        for value in values:
+            if value is not None:
+                codex_identity(json.loads(value))
+        binary = codex_desktop.executable() if "desktop" in names else None
+        if binary:
+            codex_desktop.close()
+        elif "terminal" in names and not codex_desktop.isolated_or_closed():
+            raise ValueError("Open Codex Desktop from General once to separate its sign-in before switching Terminal. Use the Codex Desktop (Muisland) shortcut afterwards.")
+        launch_error = None
+        try:
+            if binary:
+                codex_desktop.prepare()
+            homes = [(name, codex_desktop.home() if name == "desktop" else codex_home()) for name in names]
+            self.replace_codex_auth(homes, values, keep_backup=action != "rollback")
+        finally:
+            if binary:
+                try:
+                    codex_desktop.launch(binary)
+                except (OSError, RuntimeError) as error:
+                    launch_error = error
+        if launch_error:
+            raise RuntimeError("The sign-in was switched, but Codex Desktop could not reopen. Use Open Codex Desktop in General to retry.") from launch_error
+        return ""
+
+    def operate_claude_terminal(self, action, row, data):
+        previous_name = "claude-cli/previous.bin"
+        if action == "rollback":
+            snapshot = self.vault.read_json(previous_name)
+        else:
+            self.capture_cli()
+            name = self.cli_name(row["slot"])
+            if not self.vault.exists(name):
+                raise ValueError("No terminal sign-in saved for this account. Sign in with claude /login, then save the account again.")
+            snapshot = self.vault.read_json(name)
+            if snapshot.get("oauthAccount", {}).get("accountUuid") != row.get("identity"):
+                raise ValueError("The saved Terminal sign-in belongs to a different account. Save it again.")
+        sessions = cli_sessions()
+        if sessions and not close_cli_sessions(sessions):
+            still = {pid for pid, _, _ in cli_sessions()}
+            reopen_cli_sessions([entry for entry in sessions if entry[0] not in still])
+            return dict(self.state(), terminal_busy=sum(entry[0] in still for entry in sessions), terminal_only=True)
+        previous = cli_current()
+        try:
+            if action != "rollback":
+                self.vault.write_json(previous_name, previous[1] if previous else None)
+            if snapshot is not None:
+                cli_apply(snapshot)
+            else:
+                credentials, config = cli_paths()
+                for path, key in ((credentials, "claudeAiOauth"), (config, "oauthAccount")):
+                    if path.exists():
+                        content = json.loads(path.read_bytes())
+                        content.pop(key, None)
+                        atomic(path, encoded(content))
+            if action != "rollback":
+                self.vault.write_json("claude/previous-kind.bin", "terminal")
+        finally:
+            missed = reopen_cli_sessions(sessions)
+        return "Terminal account switched. Desktop kept its account." + (" Run claude --continue in: " + ", ".join(missed) if missed else "")
+
     def capture_cli(self):
         """Keep the terminal's current sign-in for the saved account it belongs to."""
-        if self.preview or not self.settings.get("cli_switch", True):
+        if self.preview or not self.switches_terminal("claude"):
             return
         try:
             found = cli_current()
@@ -1343,7 +1565,7 @@ class Service:
 
     def switch_cli(self, slot):
         """Returns "switched", "not-saved", or None when off or failed."""
-        if self.preview or not self.settings.get("cli_switch", True):
+        if self.preview or not self.switches_terminal("claude"):
             return None
         # Claude Code rotates refresh tokens: keep the leaving account's newest copy.
         self.capture_cli()
@@ -1361,11 +1583,11 @@ class Service:
             return self.preview_current[p]
         try:
             return (
-                codex_identity(json.loads((codex_home() / "auth.json").read_bytes()))
+                codex_identity(json.loads((self.codex_current_home() / "auth.json").read_bytes()))
                 if p == "codex"
-                else claude_current_identity()
+                else ((cli_current() or (None,))[0] if self.switch_target("claude") == "terminal" else claude_current_identity())
             )
-        except (ValueError, OSError):
+        except (ValueError, OSError, RuntimeError):
             return None
 
     def state(self):
@@ -1392,6 +1614,7 @@ class Service:
                         "active": current is not None and a.get("identity") == current,
                         "error": self.errors.get((p, a["slot"]), ""),
                         "provider": p,
+                        "switch_needed": current is not None and current == a.get("identity") and not self.account_is_current(p, a),
                     }
                 )
             return {
@@ -1408,7 +1631,7 @@ class Service:
                     len(cli_sessions())
                     if p == "claude"
                     and not self.preview
-                    and self.settings.get("cli_switch", True)
+                    and self.switches_terminal("claude")
                     else 0
                 ),
                 "usage_alert": (
@@ -1464,14 +1687,13 @@ class Service:
                     if saved_identity != row.get("identity"):
                         raise UsageError("profile_mismatch")
                     if provider == "codex":
-                        try:
-                            fresh = json.loads(
-                                (codex_home() / "auth.json").read_bytes()
-                            )
-                            if codex_identity(fresh) == row.get("identity"):
-                                auth = fresh
-                        except (OSError, ValueError):
-                            pass
+                        for folder in (codex_home(), codex_desktop.home()):
+                            try:
+                                fresh = json.loads((folder / "auth.json").read_bytes())
+                                if codex_identity(fresh) == row.get("identity"):
+                                    auth = fresh
+                            except (OSError, ValueError):
+                                pass
                         usage = codex_usage(auth)
                     else:
                         config = auth["config"]
@@ -1665,6 +1887,20 @@ class Service:
 
     def handle(self, action, data=None):
         data = data or {}
+        if action == "open_codex_desktop":
+            with self.lock:
+                if self.busy:
+                    raise ValueError("Wait for the current action")
+                if self.preview:
+                    return self.state()
+                if not data.get("confirmed") and not codex_desktop.isolated_or_closed():
+                    return dict(self.state(), codex_setup_required=True)
+                self.busy = True
+            try:
+                codex_desktop.open_desktop()
+                return self.state()
+            finally:
+                self.busy = False
         with self.lock:
             p = self.settings["provider"]
             if action == "auto_cancel":
@@ -1735,6 +1971,15 @@ class Service:
                 self.settings[p] = [a for a in rows if not a.get("draft")]
                 return self.state()
             if action == "settings":
+                if "handoff_folder" in data:
+                    folder = data["handoff_folder"]
+                    if folder is not None:
+                        if not isinstance(folder,str) or len(folder) > 4096:
+                            raise ValueError("Invalid project folder")
+                        folder = str(Path(folder).expanduser().resolve(strict=True))
+                        if not Path(folder).is_dir():
+                            raise ValueError("Choose an existing project folder")
+                    self.settings["handoff_folder"] = folder
                 for key, lo, hi in [
                     ("menu_scale", 0.75, 1.6),
                     ("float_scale", 0.6, 1.8),
@@ -1753,17 +1998,29 @@ class Service:
                     "usage_alerts",
                     "auto_switch",
                     "pause_for_work",
+                    "tray",
+                    "hotkey",
+                    "show_island",
                 ):
                     if key in data:
                         self.settings[key] = bool(data[key])
                 for key, allowed in (
                     ("language", ("auto", "en", "ar")),
                     ("circle_metric", ("session", "weekly", "max")),
+                    ("claude_switch_target", ("terminal", "desktop", "both")),
+                    ("codex_switch_target", ("terminal", "desktop", "both")),
                 ):
                     if key in data:
                         if data[key] not in allowed:
                             raise ValueError("Unsupported setting value")
                         self.settings[key] = data[key]
+                if "cli_switch" in data and "claude_switch_target" not in data:
+                    self.settings["claude_switch_target"] = "both" if data["cli_switch"] else "desktop"
+                if "claude_switch_target" in data:
+                    self.settings["cli_switch"] = self.switches_terminal("claude")
+                for key in ("reopen_codex", "share_sessions"):
+                    if key in data:
+                        self.settings[key] = bool(data[key])
                 if any(
                     k in data
                     for k in (
@@ -1813,8 +2070,7 @@ class Service:
                 raise ValueError("Confirm the operation before continuing")
             if (
                 action == "switch"
-                and self.current(p) is not None
-                and row.get("identity") == self.current(p)
+                and self.account_is_current(p, row)
             ):
                 return self.state()
             self.busy = True
@@ -1830,30 +2086,18 @@ class Service:
             if action == "recover":
                 return {"folder": self.vault.recover()}
             if p == "codex":
-                require_file_store()
-                target = codex_home() / "auth.json"
-                if action == "save":
-                    first = target.read_bytes()
-                    auth = json.loads(first)
-                    identity = codex_identity(auth)
-                    if first != target.read_bytes():
-                        raise ValueError(
-                            "Codex refreshed its login while saving. Retry."
-                        )
-                    self.vault.save_profile(self.snapshot_name(p, row["slot"]), first)
-                    row.update(draft=False, identity=identity, usage=None)
-                else:
-                    saved = self.vault.read(
-                        "codex/previous.bin"
-                        if action == "rollback"
-                        else self.snapshot_name(p, row["slot"])
-                    )
-                    codex_identity(json.loads(saved))
-                    if target.exists():
-                        self.vault.write("codex/previous.bin", target.read_bytes())
-                    atomic(target, saved)
+                notice = self.operate_codex(action, row)
+            elif (action == "switch" and self.switch_target("claude") == "terminal") or (action == "rollback" and self.vault.exists("claude/previous-kind.bin") and self.vault.read_json("claude/previous-kind.bin") == "terminal"):
+                notice = self.operate_claude_terminal(action, row, data)
+                if isinstance(notice, dict):
+                    return notice
             else:
-                expected = self.current("claude") if action == "save" else None
+                expected = None
+                if action == "save":
+                    try:
+                        expected = claude_current_identity()
+                    except (ValueError, OSError):
+                        pass
                 executable = claude_executable()
                 if not executable:
                     raise FileNotFoundError(
@@ -1901,7 +2145,7 @@ class Service:
                 terminal_sessions = []
                 switch_terminal = (
                     action == "switch"
-                    and self.settings.get("cli_switch", True)
+                    and self.switches_terminal("claude")
                     and not data.get("desktop_only")
                 )
                 if switch_terminal:
@@ -1990,6 +2234,16 @@ class Service:
                                 encoded(previous),
                             )
                         restore_claude(auth, require_identity=action != "rollback")
+                        if action == "switch":
+                            self.vault.write_json("claude/previous-kind.bin", "desktop")
+                            if self.settings["share_sessions"]:
+                                try:
+                                    shared = share_code_sessions(claude_dir(), self.vault)
+                                    if shared:
+                                        notice = "Switched · " + str(shared) + " Code sessions shared"
+                                except (ValueError, OSError):
+                                    # Session sharing must not undo a completed sign-in change.
+                                    pass
                         if switch_terminal:
                             terminal = self.switch_cli(row["slot"])
                             missed = (

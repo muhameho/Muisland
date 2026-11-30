@@ -178,6 +178,7 @@ class LinuxBackendTests(unittest.TestCase):
         with patch.dict(os.environ, {"CODEX_HOME": str(home)}):
             backend.atomic(auth, backend.encoded(first))
             service = backend.Service(vault=self.vault, network=False)
+            service.settings["codex_switch_target"] = "terminal"
             service.handle("provider", {"provider": "codex"})
             service.handle("add")
             service.handle("save", {"slot": 1, "confirmed": True})
@@ -270,7 +271,7 @@ class LinuxBackendTests(unittest.TestCase):
             # B's sign-in was captured on the way out.
             self.assertEqual(service.switch_cli(2), "switched")
             self.assertEqual(json.loads(creds.read_text())["claudeAiOauth"]["accessToken"], "token-b")
-            service.settings["cli_switch"] = False
+            service.settings["claude_switch_target"] = "desktop"
             self.assertIsNone(service.switch_cli(1))
 
     @unittest.skipUnless(Path("/proc/self/cwd").exists(), "needs /proc")

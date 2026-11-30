@@ -2,6 +2,12 @@
 
 Muisland runs as a desktop application on Linux, with the same Claude/Codex profiles, usage polling, confirmations, themes, and independent size controls. Windows keeps its native Win32 renderer.
 
+Version **0.8.1** brings the Windows 0.8 switching controls to the shared Linux runtime. This applies to the Ubuntu/Debian package, compiled archives, and `linux-any` on the other supported distributions. Close an older running Muisland instance before launching the update; opening its launcher again otherwise restores the existing process.
+
+![Linux 0.8.1 General settings, with separate Terminal/Desktop/Both choices](images/linux-general.png)
+
+The General page now includes independent **Terminal only / Desktop only / Both** controls for Claude and Codex, an isolated Codex Desktop launcher, tray usage rings, island visibility, and the keyboard shortcut. Backup & recovery also includes Code-tab session sharing. The account switch dialog includes Cowork handoff requests and project-folder selection. The same controls are available in Arabic with a mirrored layout.
+
 ![Actual Linux WebKitGTK interface with sample accounts: accounts, settings, and the Arabic right-to-left layout in the Daylight theme](images/linux.png)
 
 ## Ubuntu / Debian package
@@ -9,7 +15,7 @@ Muisland runs as a desktop application on Linux, with the same Claude/Codex prof
 Download the `.deb` for your architecture and Ubuntu baseline from [the build artifacts](https://github.com/muhameho/Muisland/actions/workflows/build.yml), extract the artifact ZIP, then run:
 
 ```bash
-sudo apt install ./muisland_0.8.0_amd64.deb
+sudo apt install ./muisland_0.8.1_amd64.deb
 ```
 
 Open **Muisland** in your application launcher. Installing with `apt` resolves runtime dependencies. An unlocked desktop Secret Service keyring (GNOME Keyring, or an equivalent provider) is required for encrypted profiles. Installing a keyring package does not silently unlock or migrate an existing keyring.
@@ -41,7 +47,7 @@ sudo apt install python3 python3-gi python3-gi-cairo python3-cryptography \
 
 Other distributions need Python 3.10+, PyGObject with Cairo, GTK 3, WebKitGTK 4.1 (4.0 also accepted by the runtime), Python cryptography, libsecret's `secret-tool`, and a desktop Secret Service provider. Native layer-shell desktops additionally need the GTK Layer Shell introspection typelib. Distribution package names differ; the Ubuntu package cannot be installed with Fedora/Arch package managers. Use **linux-any** on those families. The compiled x86-64 archive remains available for glibc systems; **linux-any** is the option for musl systems such as Alpine.
 
-Extract `muisland-0.8.0-linux-any.tar.gz`, open a terminal in its folder, then:
+Extract `muisland-0.8.1-linux-any.tar.gz`, open a terminal in its folder, then:
 
 ```bash
 ./muisland --check-env
@@ -68,6 +74,7 @@ GTK Layer Shell [does not support GNOME-on-Wayland](https://github.com/wmww/gtk-
 - **Preferences → Reset floating position** or the launcher's **Reset floating position** action returns the circle to the primary display.
 - The last floating location is encrypted with settings. Disconnecting a monitor or changing its bounds clamps the island to an available display.
 - Circle/pill size, menu size and hover card size remain independent. On a small monitor the effective rendering scale is capped to keep the menu usable.
+- **General → Show tray icon** uses Ayatana/AppIndicator when available and falls back to a GTK status icon. Ubuntu needs `gir1.2-ayatanaappindicator3-0.1` and its desktop's indicator support. On desktops without a tray host, reopen Muisland from its launcher or `muisland --show` after minimizing it. The native Wayland compositor controls global shortcuts; bind `muisland --show` in its shortcut settings. Ctrl+Alt+M is registered directly on X11 when the shortcut is available.
 - Keyring errors appear inside Muisland. Unlock the original desktop keyring and choose **Retry keyring**. Existing encrypted profiles never cause a replacement encryption key to be generated if the original key is missing.
 
 Terminal commands:
@@ -87,6 +94,12 @@ Install and sign in to each provider separately before saving its account in Mui
 Claude Save/Switch requests a normal exit, waits, snapshots or restores authentication, and reopens the app when appropriate. Unsaved work or local tasks can stop; review the in-island confirmation. Local checkpoints recover into a separate folder and do not overwrite live work.
 
 Codex requires file-based ChatGPT sign-in and an installed Codex CLI (`PATH` or `MUISLAND_CODEX_BIN`). It uses the official app-server quota method. Switching changes the auth cache for new sessions; existing Codex processes must restart. Chat ownership and account-bound cloud data do not move between accounts.
+
+Choose **General → Open Codex Desktop** once to separate Desktop authentication, then launch it from that button or **Codex Desktop (Muisland)** in the application launcher. Terminal keeps its existing `CODEX_HOME`; Desktop uses `$XDG_DATA_HOME/muisland/codex-desktop-home`. Desktop/Terminal/Both switches update only the chosen sign-ins, and Undo restores those same homes. Existing sessions and working-data directories are linked into the Desktop home; authentication files remain separate and private. Configuration files are copied on first setup. Terminals opened inside the isolated Desktop inherit its home; use a separate system terminal for the independent CLI account.
+
+Codex Desktop must be installed separately. Discovery checks running Electron Desktop processes, known desktop executables, and `MUISLAND_CODEX_DESKTOP_BIN`. Set the latter to an absolute executable or AppImage path for a custom installation. The CLI executable is never treated as Desktop. Desktop switching requests SIGTERM and waits, including when only a tray process remains; it never uses SIGKILL. If Desktop cannot reopen, use the retry button or the General launcher. If an instance was opened through an original, nonisolated launcher, Terminal switching stops before changing credentials and asks you to open the isolated Desktop first.
+
+**Claude Terminal only** switches the saved CLI credentials without closing or changing Claude Desktop. **Desktop only** leaves the CLI sign-in untouched. **Both** changes both when the terminal profile has been saved. Sign in once per account using `claude /login`, then save that account while Terminal/Both is selected. Existing CLI sessions are asked to close and reopen in the same folders; a session that refuses to exit blocks the switch. Cowork handoff copies a request to save `HANDOFF.md`, watches ordinary project folders under your home directory, and offers a folder picker for projects elsewhere. After a Desktop switch it copies the continuation request and opens the selected project through Claude's URI handler.
 
 Muisland's own profiles and backups use authenticated encryption, with a random key in the user's desktop keyring. There is no plaintext fallback. Stored Claude session encryption must be a supported Chromium v10/v11 format; unknown formats fail without changing credentials. A real signed-in Claude Linux session still needs end-to-end validation; automated provider tests use disposable fixtures and never log in or close a real app.
 

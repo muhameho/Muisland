@@ -12,6 +12,7 @@ files = {
     "muisland": "linux/launcher.py",
     "app.py": "linux/app.py",
     "backend.py": "linux/backend.py",
+    "codex_desktop.py": "linux/codex_desktop.py",
     "island.html": "linux/island.html",
     "install.sh": "linux/install.sh",
     "dependencies.sh": "linux/dependencies.sh",
@@ -19,6 +20,7 @@ files = {
     "muisland.svg": "linux/muisland.svg",
     "README.md": "docs/LINUX.md",
     "images/linux.png": "docs/images/linux.png",
+    "images/linux-general.png": "docs/images/linux-general.png",
 }
 with out.open("wb") as raw, gzip.GzipFile(
     filename="", fileobj=raw, mode="wb", mtime=0
