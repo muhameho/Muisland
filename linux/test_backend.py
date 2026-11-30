@@ -28,6 +28,28 @@ class LinuxBackendTests(unittest.TestCase):
         rows[1]["usage"]["weekly"] = None
         self.assertIsNone(service.auto_candidate())
 
+    def test_usage_alert_setting_is_independent_of_auto_switch(self):
+        for provider in ("claude", "codex"):
+            for alerts in (False, True):
+                for automatic in (False, True):
+                    for eligible in (False, True):
+                        with self.subTest(provider=provider, alerts=alerts, automatic=automatic, eligible=eligible):
+                            service = backend.Service(preview=True)
+                            service.settings.update(provider=provider, usage_alerts=alerts, auto_switch=automatic)
+                            rows = service.settings[provider]
+                            rows[0]["usage"]["session"]["used"] = 90
+                            for window in ("session", "weekly"):
+                                rows[1]["usage"][window]["used"] = 20 if eligible else 95
+                            service.check_limits()
+                            alert = service.state()["usage_alert"]
+                            if automatic and eligible:
+                                self.assertEqual(alert["slot"], 2)
+                            elif alerts:
+                                self.assertIsNone(alert["slot"])
+                            else:
+                                self.assertIsNone(alert)
+                                self.assertFalse(service.alerted)
+
     def test_auto_switch_countdown_and_cancel_are_enforced(self):
         service = backend.Service(preview=True)
         service.settings.update(auto_switch=True, pause_for_work=False)

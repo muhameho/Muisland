@@ -1636,8 +1636,10 @@ class Service:
                 return
             if key in self.alerted or source.get("error"):
                 return
-            self.alerted.add(key)
             target = self.auto_candidate() if self.settings["auto_switch"] else None
+            if not target and not self.settings["usage_alerts"]:
+                return
+            self.alerted.add(key)
             may_work = p == "codex" or (not self.preview and bool(claude_processes()))
             self.usage_alert = {
                 "id": str(time.time_ns()),
