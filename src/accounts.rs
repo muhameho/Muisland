@@ -6,6 +6,35 @@ use std::{
 };
 
 pub const MAX_ACCOUNTS: usize = 64;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SwitchTarget {
+    Terminal,
+    Desktop,
+    Both,
+}
+impl SwitchTarget {
+    pub fn terminal(self) -> bool {
+        matches!(self, Self::Terminal | Self::Both)
+    }
+    pub fn desktop(self) -> bool {
+        matches!(self, Self::Desktop | Self::Both)
+    }
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Terminal => "terminal",
+            Self::Desktop => "desktop",
+            Self::Both => "both",
+        }
+    }
+    fn from_value(value: &Value, fallback: Self) -> Self {
+        match value.as_str() {
+            Some("terminal") => Self::Terminal,
+            Some("desktop") => Self::Desktop,
+            Some("both") => Self::Both,
+            _ => fallback,
+        }
+    }
+}
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -28,8 +57,9 @@ pub struct Settings {
     pub protect_local: bool,
     /// Copy Claude's Code-tab session list between accounts when switching.
     pub share_sessions: bool,
-    /// Switch the terminal Claude Code (`claude` CLI) together with Desktop.
-    pub cli_switch: bool,
+    pub claude_switch_target: SwitchTarget,
+    pub codex_switch_target: SwitchTarget,
+    /// Remember confirmation for one-click Codex Desktop switches.
     pub reopen_codex: bool,
     /// Folder of the Cowork task being handed off between accounts.
     pub handoff_folder: Option<String>,
@@ -72,7 +102,8 @@ impl Default for Settings {
             theme: crate::theme::DEFAULT,
             protect_local: false,
             share_sessions: true,
-            cli_switch: true,
+            claude_switch_target: SwitchTarget::Both,
+            codex_switch_target: SwitchTarget::Both,
             reopen_codex: false,
             handoff_folder: None,
             menu_scale: 1.0,
@@ -97,6 +128,13 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn switch_target(&self) -> SwitchTarget {
+        if self.provider == 1 {
+            self.codex_switch_target
+        } else {
+            self.claude_switch_target
+        }
+    }
     pub fn load() -> io::Result<Self> {
         let p = profiles::base()?.join("muisland-settings.bin");
         if !p.exists() {
@@ -147,7 +185,22 @@ impl Settings {
         result.protect_local = v["protect_local"].as_bool().unwrap_or(false);
         result.share_sessions = v["share_sessions"].as_bool().unwrap_or(true);
         result.reopen_codex = v["reopen_codex"].as_bool().unwrap_or(false);
-        result.cli_switch = v["cli_switch"].as_bool().unwrap_or(true);
+        result.claude_switch_target = SwitchTarget::from_value(
+            &v["claude_switch_target"],
+            if v["cli_switch"].as_bool().unwrap_or(true) {
+                SwitchTarget::Both
+            } else {
+                SwitchTarget::Desktop
+            },
+        );
+        result.codex_switch_target = SwitchTarget::from_value(
+            &v["codex_switch_target"],
+            if v["reopen_codex"].as_bool() == Some(false) {
+                SwitchTarget::Terminal
+            } else {
+                SwitchTarget::Both
+            },
+        );
         result.handoff_folder = v["handoff_folder"]
             .as_str()
             .filter(|f| !f.is_empty() && f.len() < 1024)
@@ -233,7 +286,7 @@ impl Settings {
         } else {
             (&self.other_accounts, &self.accounts)
         };
-        json!({"version":4,"accounts":rows(claude),"codex_accounts":rows(codex),"provider":self.provider,"theme":self.theme,"protect_local":self.protect_local,"share_sessions":self.share_sessions,"reopen_codex":self.reopen_codex,"cli_switch":self.cli_switch,"handoff_folder":self.handoff_folder,"menu_scale":self.menu_scale,"float_scale":self.float_scale,"bubble_scale":self.bubble_scale,"circle":self.circle,"reduced_motion":self.reduced_motion,"circle_numbers":self.circle_numbers,"usage_alerts":self.usage_alerts,"session_threshold":self.session_threshold,"weekly_threshold":self.weekly_threshold,"auto_switch":self.auto_switch,"pause_for_work":self.pause_for_work,"language":self.language,"circle_metric":self.circle_metric,"tray":self.tray,"hotkey":self.hotkey,"show_island":self.show_island,"position":self.position.map(|(x,y)|json!([x,y]))})
+        json!({"version":4,"accounts":rows(claude),"codex_accounts":rows(codex),"provider":self.provider,"theme":self.theme,"protect_local":self.protect_local,"share_sessions":self.share_sessions,"reopen_codex":self.reopen_codex,"claude_switch_target":self.claude_switch_target.as_str(),"codex_switch_target":self.codex_switch_target.as_str(),"handoff_folder":self.handoff_folder,"menu_scale":self.menu_scale,"float_scale":self.float_scale,"bubble_scale":self.bubble_scale,"circle":self.circle,"reduced_motion":self.reduced_motion,"circle_numbers":self.circle_numbers,"usage_alerts":self.usage_alerts,"session_threshold":self.session_threshold,"weekly_threshold":self.weekly_threshold,"auto_switch":self.auto_switch,"pause_for_work":self.pause_for_work,"language":self.language,"circle_metric":self.circle_metric,"tray":self.tray,"hotkey":self.hotkey,"show_island":self.show_island,"position":self.position.map(|(x,y)|json!([x,y]))})
     }
     pub fn select_provider(&mut self, provider: usize) {
         let provider = provider.min(1);
@@ -353,6 +406,24 @@ mod tests {
         assert_eq!(loaded.accounts[0].name, "Claude personal");
     }
     #[test]
+    fn switch_targets_are_independent_persisted_and_migrate_legacy_preferences() {
+        let mut settings = Settings::default();
+        settings.claude_switch_target = SwitchTarget::Terminal;
+        settings.codex_switch_target = SwitchTarget::Desktop;
+        let mut loaded = Settings::from_value(&settings.to_value());
+        assert_eq!(loaded.switch_target(), SwitchTarget::Terminal);
+        loaded.select_provider(1);
+        assert_eq!(loaded.switch_target(), SwitchTarget::Desktop);
+        let legacy = Settings::from_value(&json!({"cli_switch":false,"reopen_codex":false}));
+        assert_eq!(legacy.claude_switch_target, SwitchTarget::Desktop);
+        assert_eq!(legacy.codex_switch_target, SwitchTarget::Terminal);
+        let invalid = Settings::from_value(
+            &json!({"claude_switch_target":"invalid","codex_switch_target":99}),
+        );
+        assert_eq!(invalid.claude_switch_target, SwitchTarget::Both);
+        assert_eq!(invalid.codex_switch_target, SwitchTarget::Both);
+    }
+    #[test]
     fn new_preferences_roundtrip_and_old_files_keep_working() {
         let mut settings = Settings::default();
         settings.language = 1;
@@ -391,9 +462,11 @@ mod tests {
             "later choices are respected"
         );
         assert!(old.language_unset);
-        let minimized =
-            Settings::from_value(&json!({"version":3,"tray":true,"show_island":false}));
-        assert!(minimized.show_island, "the early tray build's hidden island returns once");
+        let minimized = Settings::from_value(&json!({"version":3,"tray":true,"show_island":false}));
+        assert!(
+            minimized.show_island,
+            "the early tray build's hidden island returns once"
+        );
         let hidden = Settings::from_value(&json!({"version":4,"tray":true,"show_island":false}));
         assert!(!hidden.show_island, "a deliberate tray-only choice is kept");
         assert!(Settings::from_value(&json!({"theme":999})).theme < crate::theme::COUNT);

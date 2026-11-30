@@ -1,6 +1,7 @@
 //! Codex file-auth profiles and read-only official app-server quota requests.
 use crate::{
-    accounts, profiles,
+    accounts::{self, SwitchTarget},
+    profiles,
     usage::{Usage, Window},
 };
 use serde_json::{json, Value};
@@ -13,10 +14,18 @@ use std::{
     time::Duration,
 };
 pub fn home() -> io::Result<PathBuf> {
-    std::env::var_os("CODEX_HOME")
+    let path = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".codex")))
-        .ok_or_else(|| io::Error::other("Codex home not found"))
+        .ok_or_else(|| io::Error::other("Codex home not found"))?;
+    if path == desktop_home()? {
+        let path: PathBuf = serde_json::from_slice(&fs::read(
+            profiles::base()?.join("codex-terminal-home.json"),
+        )?)
+        .map_err(io::Error::other)?;
+        return Ok(path);
+    }
+    Ok(path)
 }
 fn dir() -> io::Result<PathBuf> {
     Ok(profiles::base()?.join("codex"))
@@ -41,6 +50,41 @@ pub fn identity(auth: &Value) -> io::Result<String> {
 pub fn current_identity() -> io::Result<String> {
     identity(&read_live()?)
 }
+pub fn desktop_home() -> io::Result<PathBuf> {
+    crate::codex_desktop::home()
+}
+pub fn prepare_desktop_home() -> io::Result<()> {
+    crate::codex_desktop::prepare()
+}
+pub fn desktop_launch_target() -> io::Result<profiles::LaunchTarget> {
+    Ok(profiles::LaunchTarget::CodexDesktop(
+        profiles::codex_executable()?,
+    ))
+}
+pub fn open_desktop() -> io::Result<()> {
+    let target = desktop_launch_target()?;
+    if profiles::codex_isolated_or_closed()? && desktop_home()?.join(".muisland-ready").is_file() {
+        return profiles::reopen_codex(&target);
+    }
+    profiles::close_codex_for_switch()?;
+    profiles::reopen_codex(&target)
+}
+fn identity_at(home: PathBuf) -> io::Result<String> {
+    identity(&serde_json::from_slice(&fs::read(home.join("auth.json"))?).map_err(io::Error::other)?)
+}
+pub fn current_identity_for(target: SwitchTarget) -> io::Result<String> {
+    identity_at(current_home_for(target)?)
+}
+fn current_home_for(target: SwitchTarget) -> io::Result<PathBuf> {
+    if target.desktop()
+        && desktop_home()?.join(".muisland-ready").is_file()
+        && profiles::codex_isolated_or_closed()?
+    {
+        desktop_home()
+    } else {
+        home()
+    }
+}
 pub fn account_identity(slot: usize) -> io::Result<String> {
     identity(&stored(slot)?)
 }
@@ -53,11 +97,17 @@ pub fn slot_holding(identity: &str, except: usize) -> Option<usize> {
         .filter(|slot| *slot != except && saved(*slot))
         .find(|slot| account_identity(*slot).ok().as_deref() == Some(identity))
 }
-pub fn is_current(slot: usize) -> bool {
-    account_identity(slot)
-        .ok()
-        .zip(current_identity().ok())
-        .is_some_and(|(a, b)| a == b)
+pub fn is_current_for(slot: usize, target: SwitchTarget) -> bool {
+    let Ok(saved) = account_identity(slot) else {
+        return false;
+    };
+    (!target.desktop() || profiles::codex_isolated_or_closed().unwrap_or(false))
+        && (!target.terminal() || current_identity().ok().as_ref() == Some(&saved))
+        && (!target.desktop()
+            || identity_at(desktop_home().unwrap_or_default())
+                .ok()
+                .as_ref()
+                == Some(&saved))
 }
 fn file_store_policy(config: &str) -> bool {
     for line in config.lines() {
@@ -79,20 +129,25 @@ fn file_store_policy(config: &str) -> bool {
     }
     true
 }
-fn require_file_store() -> io::Result<()> {
-    let config = fs::read_to_string(home()?.join("config.toml")).unwrap_or_default();
+fn require_file_store_at(home: &std::path::Path) -> io::Result<()> {
+    let config = match fs::read_to_string(home.join("config.toml")) {
+        Ok(config) => config,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
     if file_store_policy(&config) {
         Ok(())
     } else {
         Err(io::Error::other("Codex is configured for keyring/auto/ephemeral credentials. This file-profile switcher will not change that storage policy."))
     }
 }
-pub fn save(slot: usize) -> io::Result<()> {
-    require_file_store()?;
-    let first = fs::read(home()?.join("auth.json"))?;
+pub fn save_for(slot: usize, target: SwitchTarget) -> io::Result<()> {
+    let source = current_home_for(target)?;
+    require_file_store_at(&source)?;
+    let first = fs::read(source.join("auth.json"))?;
     let auth: Value = serde_json::from_slice(&first).map_err(io::Error::other)?;
     identity(&auth)?;
-    if first != fs::read(home()?.join("auth.json"))? {
+    if first != fs::read(source.join("auth.json"))? {
         return Err(io::Error::other(
             "Codex refreshed its sign-in while saving. Please retry.",
         ));
@@ -107,25 +162,130 @@ pub fn save(slot: usize) -> io::Result<()> {
     }
     profiles::write_atomic(&snapshot(slot)?, &profiles::dpapi(&first, true)?)
 }
-pub fn switch(slot: usize) -> io::Result<()> {
-    require_file_store()?;
+pub fn switch_for(slot: usize, target: SwitchTarget) -> io::Result<()> {
+    if target.desktop() {
+        prepare_desktop_home()?;
+    }
+    if target.terminal() && !profiles::codex_isolated_or_closed()? {
+        return Err(io::Error::other("Open Codex Desktop from General once to separate its sign-in before switching Terminal. Use the Codex Desktop (Muisland) shortcut afterwards."));
+    }
     let auth = stored(slot)?;
     identity(&auth)?;
-    let target = home()?.join("auth.json");
-    if let Ok(old) = fs::read(&target) {
-        profiles::write_atomic(&dir()?.join("previous.bin"), &profiles::dpapi(&old, true)?)?;
+    let mut homes = Vec::new();
+    if target.desktop() {
+        homes.push(("desktop", desktop_home()?));
     }
-    profiles::write_atomic(
-        &target,
+    if target.terminal() {
+        homes.push(("terminal", home()?));
+    }
+    replace_sign_ins(
+        &homes,
         &serde_json::to_vec_pretty(&auth).map_err(io::Error::other)?,
+        &dir()?,
     )
 }
+fn replace_sign_ins(
+    homes: &[(&str, PathBuf)],
+    bytes: &[u8],
+    backup: &std::path::Path,
+) -> io::Result<()> {
+    let mut previous = Vec::new();
+    for (name, home) in homes {
+        require_file_store_at(home)?;
+        let path = home.join("auth.json");
+        let old = match fs::read(&path) {
+            Ok(old) => Some(old),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        previous.push((name, path, old));
+    }
+    let manifest: Vec<Value> = previous
+        .iter()
+        .map(|(name, _, old)| json!({"home":name,"auth":old}))
+        .collect();
+    let encrypted = profiles::dpapi(
+        &serde_json::to_vec(&manifest).map_err(io::Error::other)?,
+        true,
+    )?;
+    let mut changes: Vec<_> = previous
+        .into_iter()
+        .map(|(_, path, _)| (path, Some(bytes.to_vec())))
+        .collect();
+    // Commit the complete encrypted backup in the same rollback transaction.
+    changes.push((backup.join("previous-targets.bin"), Some(encrypted)));
+    apply_sign_ins(&changes)
+}
+fn apply_sign_ins(files: &[(PathBuf, Option<Vec<u8>>)]) -> io::Result<()> {
+    let previous: Vec<Option<Vec<u8>>> = files
+        .iter()
+        .map(|(path, _)| match fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        })
+        .collect::<io::Result<_>>()?;
+    let apply = |path: &std::path::Path, bytes: &Option<Vec<u8>>| match bytes {
+        Some(bytes) => profiles::write_atomic(path, bytes),
+        None => match fs::remove_file(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        },
+    };
+    for (index, (path, bytes)) in files.iter().enumerate() {
+        if let Err(error) = apply(path, bytes) {
+            for (i, (path, _)) in files[..index].iter().enumerate().rev() {
+                if let Err(rollback) = apply(path, &previous[i]) {
+                    return Err(io::Error::other(format!("Switch failed: {error}. Rollback failed: {rollback}. Encrypted backups were kept.")));
+                }
+            }
+            return Err(error);
+        }
+    }
+    Ok(())
+}
 pub fn rollback() -> io::Result<()> {
-    require_file_store()?;
+    let backup = dir()?.join("previous-targets.bin");
+    if backup.exists() {
+        let rows: Vec<Value> = serde_json::from_slice(&profiles::dpapi(&fs::read(backup)?, false)?)
+            .map_err(io::Error::other)?;
+        if rows.iter().any(|row| row["home"] == "terminal")
+            && !profiles::codex_isolated_or_closed()?
+        {
+            return Err(io::Error::other("Open Codex Desktop using its Muisland shortcut before restoring the Terminal sign-in."));
+        }
+        let mut restore = Vec::new();
+        for row in rows {
+            let name = row["home"].as_str().unwrap_or("");
+            let home = match name {
+                "desktop" => desktop_home()?,
+                "terminal" => home()?,
+                _ => return Err(io::Error::other("Invalid switch backup")),
+            };
+            require_file_store_at(&home)?;
+            let bytes: Option<Vec<u8>> =
+                serde_json::from_value(row["auth"].clone()).map_err(io::Error::other)?;
+            if let Some(bytes) = bytes.as_ref() {
+                identity(&serde_json::from_slice(&bytes).map_err(io::Error::other)?)?;
+            }
+            restore.push((home.join("auth.json"), bytes));
+        }
+        return apply_sign_ins(&restore);
+    }
+    require_file_store_at(&home()?)?;
     let bytes = profiles::dpapi(&fs::read(dir()?.join("previous.bin"))?, false)?;
     let auth: Value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
     identity(&auth)?;
     profiles::write_atomic(&home()?.join("auth.json"), &bytes)
+}
+pub fn rollback_touches_desktop() -> io::Result<bool> {
+    let path = dir()?.join("previous-targets.bin");
+    if !path.exists() {
+        return Ok(false);
+    }
+    let rows: Vec<Value> = serde_json::from_slice(&profiles::dpapi(&fs::read(path)?, false)?)
+        .map_err(io::Error::other)?;
+    Ok(rows.iter().any(|row| row["home"] == "desktop"))
 }
 pub fn archive(slot: usize) -> io::Result<Option<PathBuf>> {
     let path = snapshot(slot)?;
@@ -214,6 +374,13 @@ pub fn fetch_current() -> io::Result<Usage> {
 }
 pub fn fetch(slot: usize) -> io::Result<Usage> {
     let mut auth = stored(slot)?;
+    if let Ok(bytes) = fs::read(desktop_home()?.join("auth.json")) {
+        if let Ok(live) = serde_json::from_slice(&bytes) {
+            if identity(&live).ok() == identity(&auth).ok() {
+                auth = live;
+            }
+        }
+    }
     if let Ok(live) = read_live() {
         if identity(&live).ok() == identity(&auth).ok() {
             auth = live;
@@ -303,6 +470,82 @@ fn fetch_auth(auth: Value) -> io::Result<Usage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn targeted_switch_preserves_the_other_sign_in_and_backs_up_both() {
+        let root = std::env::temp_dir().join(format!(
+            "muisland-codex-targets-{}-{}",
+            std::process::id(),
+            accounts::now()
+        ));
+        let terminal = root.join("terminal");
+        let desktop = root.join("desktop");
+        let backup = root.join("backup");
+        fs::create_dir_all(&terminal).unwrap();
+        fs::create_dir_all(&desktop).unwrap();
+        fs::write(terminal.join("auth.json"), b"terminal-a").unwrap();
+        fs::write(desktop.join("auth.json"), b"desktop-b").unwrap();
+        replace_sign_ins(&[("desktop", desktop.clone())], b"desktop-c", &backup).unwrap();
+        assert_eq!(fs::read(terminal.join("auth.json")).unwrap(), b"terminal-a");
+        assert_eq!(fs::read(desktop.join("auth.json")).unwrap(), b"desktop-c");
+        replace_sign_ins(&[("terminal", terminal.clone())], b"terminal-d", &backup).unwrap();
+        assert_eq!(fs::read(desktop.join("auth.json")).unwrap(), b"desktop-c");
+        replace_sign_ins(
+            &[("desktop", desktop.clone()), ("terminal", terminal.clone())],
+            b"both-e",
+            &backup,
+        )
+        .unwrap();
+        for home in [&terminal, &desktop] {
+            assert_eq!(fs::read(home.join("auth.json")).unwrap(), b"both-e");
+        }
+        let saved_backup = fs::read(backup.join("previous-targets.bin")).unwrap();
+        assert!(!String::from_utf8_lossy(&saved_backup).contains("terminal-d"));
+        let manifest: Vec<Value> =
+            serde_json::from_slice(&profiles::dpapi(&saved_backup, false).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Vec<u8>>(manifest[0]["auth"].clone()).unwrap(),
+            b"desktop-c"
+        );
+        assert_eq!(
+            serde_json::from_value::<Vec<u8>>(manifest[1]["auth"].clone()).unwrap(),
+            b"terminal-d"
+        );
+        // A failed backup commit must restore both sign-ins and the previous backup.
+        let mut permissions = fs::metadata(backup.join("previous-targets.bin"))
+            .unwrap()
+            .permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(backup.join("previous-targets.bin"), permissions.clone()).unwrap();
+        assert!(replace_sign_ins(
+            &[("desktop", desktop.clone()), ("terminal", terminal.clone())],
+            b"failed",
+            &backup
+        )
+        .is_err());
+        for home in [&terminal, &desktop] {
+            assert_eq!(fs::read(home.join("auth.json")).unwrap(), b"both-e");
+        }
+        assert_eq!(
+            fs::read(backup.join("previous-targets.bin")).unwrap(),
+            saved_backup
+        );
+        permissions.set_readonly(false);
+        fs::set_permissions(backup.join("previous-targets.bin"), permissions).unwrap();
+        // Reject an unsupported second store before touching the first home.
+        fs::write(
+            terminal.join("config.toml"),
+            "cli_auth_credentials_store = 'keyring'",
+        )
+        .unwrap();
+        assert!(replace_sign_ins(
+            &[("desktop", desktop.clone()), ("terminal", terminal.clone())],
+            b"bad",
+            &backup
+        )
+        .is_err());
+        assert_eq!(fs::read(desktop.join("auth.json")).unwrap(), b"both-e");
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn codex_quotas_keep_missing_windows_unavailable() {
         let u=parse_limits(&json!({"rateLimits":{"primary":{"usedPercent":34,"resetsAt":2000000000},"secondary":null}})).unwrap();

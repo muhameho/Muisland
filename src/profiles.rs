@@ -162,6 +162,7 @@ pub fn find_claude() -> io::Result<PathBuf> {
 pub enum LaunchTarget {
     Store(String),
     Executable(PathBuf),
+    CodexDesktop(PathBuf),
     Uri,
 }
 impl LaunchTarget {
@@ -174,6 +175,21 @@ impl LaunchTarget {
             }
             Self::Executable(path) => {
                 Command::new(path).spawn()?;
+            }
+            Self::CodexDesktop(path) => {
+                crate::codex::prepare_desktop_home()?;
+                Command::new(path)
+                    .env("CODEX_HOME", crate::codex::desktop_home()?)
+                    .env("CODEX_SQLITE_HOME", crate::codex::home()?.join("sqlite"))
+                    .env(
+                        "CODEX_ELECTRON_USER_DATA_PATH",
+                        PathBuf::from(
+                            env::var_os("APPDATA")
+                                .ok_or_else(|| io::Error::other("APPDATA missing"))?,
+                        )
+                        .join("Codex"),
+                    )
+                    .spawn()?;
             }
             Self::Uri => {
                 Command::new("explorer.exe").arg("claude://").spawn()?;
@@ -358,7 +374,7 @@ pub fn claude_launch_target() -> LaunchTarget {
     }
     LaunchTarget::Uri
 }
-unsafe fn quit_menu_command(
+pub(crate) unsafe fn quit_menu_command(
     menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU,
     depth: u32,
 ) -> Option<u32> {
@@ -367,6 +383,9 @@ unsafe fn quit_menu_command(
         return None;
     }
     for position in 0..GetMenuItemCount(menu) {
+        if GetMenuState(menu, position as u32, MF_BYPOSITION) & (MF_DISABLED | MF_GRAYED) != 0 {
+            continue;
+        }
         let mut label = [0u16; 256];
         let count = GetMenuStringW(
             menu,
@@ -375,24 +394,9 @@ unsafe fn quit_menu_command(
             label.len() as i32,
             MF_BYPOSITION,
         );
-        let name = String::from_utf16_lossy(&label[..count.max(0) as usize]).replace('&', "");
-        let name = name.split('\t').next().unwrap_or("").trim().to_lowercase();
+        let name = String::from_utf16_lossy(&label[..count.max(0) as usize]);
         let id = GetMenuItemID(menu, position);
-        if [
-            "exit",
-            "quit",
-            "exit codex",
-            "quit codex",
-            "quit chatgpt",
-            "exit chatgpt",
-            "exit claude",
-            "quit claude",
-            "خروج",
-            "إنهاء",
-        ]
-        .contains(&name.as_str())
-            && id != u32::MAX
-        {
+        if crate::desktop_tray::is_quit_label(&name) && id != u32::MAX {
             return Some(id);
         }
         if let Some(command) = quit_menu_command(GetSubMenu(menu, position), depth + 1) {
@@ -408,7 +412,8 @@ pub fn close_codex_for_switch() -> io::Result<Option<LaunchTarget>> {
     let Some((pid, path)) = desktop_processes(true)?.into_iter().next() else {
         return Ok(None);
     };
-    let target = running_target(pid, path);
+    let _ = pid;
+    let target = LaunchTarget::CodexDesktop(path);
     close_desktop(true)?;
     Ok(Some(target))
 }
@@ -418,12 +423,88 @@ pub fn reopen_codex(target: &LaunchTarget) -> io::Result<()> {
         for _ in 0..40 {
             std::thread::sleep(std::time::Duration::from_millis(250));
             if !desktop_processes(true)?.is_empty() {
+                if matches!(target, LaunchTarget::CodexDesktop(_)) {
+                    record_codex_isolation()?;
+                }
                 return Ok(());
             }
         }
         return Err(io::Error::other("Codex Desktop did not start."));
     }
     Ok(())
+}
+fn codex_instances() -> io::Result<Vec<(u32, u64)>> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, FILETIME},
+        System::Threading::*,
+    };
+    let mut instances = Vec::new();
+    for (pid, _) in desktop_processes(true)? {
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mut times: [FILETIME; 4] = std::mem::zeroed();
+            let ok = GetProcessTimes(
+                process,
+                &mut times[0],
+                &mut times[1],
+                &mut times[2],
+                &mut times[3],
+            );
+            CloseHandle(process);
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            instances.push((
+                pid,
+                (times[0].dwHighDateTime as u64) << 32 | times[0].dwLowDateTime as u64,
+            ));
+        }
+    }
+    instances.sort_unstable();
+    Ok(instances)
+}
+fn record_codex_isolation() -> io::Result<()> {
+    write_atomic(
+        &base()?.join("codex-desktop-instance.json"),
+        &serde_json::to_vec(&codex_instances()?).map_err(io::Error::other)?,
+    )
+}
+pub fn codex_isolated_or_closed() -> io::Result<bool> {
+    let current = codex_instances()?;
+    if current.is_empty() {
+        return Ok(true);
+    }
+    let known: Vec<(u32, u64)> = fs::read(base()?.join("codex-desktop-instance.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    Ok(current == known)
+}
+pub fn codex_executable() -> io::Result<PathBuf> {
+    if let Some((_, path)) = desktop_processes(true)?.into_iter().next() {
+        return Ok(path);
+    }
+    use std::os::windows::process::CommandExt;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "$ErrorActionPreference='Stop'; Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1 -ExpandProperty InstallLocation"])
+        .creation_flags(0x08000000)
+        .output()?;
+    if output.status.success() {
+        let install = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+        for name in ["ChatGPT.exe", "Codex.exe"] {
+            let path = install.join("app").join(name);
+            if path.is_file() && is_codex_desktop(&path) {
+                return Ok(path);
+            }
+        }
+    }
+    Err(io::Error::other(
+        "Codex Desktop was not found. Install it before switching Desktop accounts.",
+    ))
 }
 fn close_desktop(codex: bool) -> io::Result<()> {
     use std::time::{Duration, Instant};
@@ -446,8 +527,10 @@ fn close_desktop(codex: bool) -> io::Result<()> {
         }
         1
     }
-    unsafe {
-        EnumWindows(Some(close_window), (&ids as *const Vec<u32>) as LPARAM);
+    if !crate::desktop_tray::request_quit(&ids) {
+        unsafe {
+            EnumWindows(Some(close_window), (&ids as *const Vec<u32>) as LPARAM);
+        }
     }
     let wait = |limit: Duration| -> io::Result<bool> {
         let deadline = Instant::now() + limit;
@@ -832,6 +915,12 @@ pub fn switch(
     share_sessions: bool,
     switch_terminal: bool,
 ) -> io::Result<SwitchReport> {
+    if is_current(index).unwrap_or(false) && switch_terminal {
+        return Ok(SwitchReport {
+            shared: None,
+            terminal: Some(crate::cli::switch_to(index)?),
+        });
+    }
     if is_current(index).unwrap_or(false) {
         return Err(io::Error::other("This account is already logged in."));
     }
