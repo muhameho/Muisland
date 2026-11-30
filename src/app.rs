@@ -1083,12 +1083,13 @@ pub fn evaluate_limits(s: &mut State) {
         s.alerted.remove(&key);
         return;
     }
-    if !s.usage_errors.get(i).is_some_and(|e| e.is_empty()) || !s.alerted.insert(key) {
+    if !s.usage_errors.get(i).is_some_and(|e| e.is_empty()) || s.alerted.contains(&key) {
         return;
     }
-    s.pulse_until = s.now() + 2.4;
     if s.settings.auto_switch {
         if let Some(target) = auto_target(s) {
+            s.alerted.insert(key);
+            s.pulse_until = s.now() + 2.4;
             let may_work = s.settings.provider == 1 || (!s.preview && profiles::claude_running());
             s.auto_due = if s.settings.pause_for_work && may_work {
                 None
@@ -1100,6 +1101,11 @@ pub fn evaluate_limits(s: &mut State) {
             return;
         }
     }
+    if !s.settings.usage_alerts {
+        return;
+    }
+    s.alerted.insert(key);
+    s.pulse_until = s.now() + 2.4;
     let name = s.settings.accounts[i].name.clone();
     let body = format!(
         "{} {}",
@@ -3827,6 +3833,44 @@ mod tests {
         s.snoozed.insert(key, 0.);
         evaluate_limits(&mut s);
         assert!(matches!(s.view, View::AutoSwitch(1)));
+    }
+    #[test]
+    fn usage_alert_setting_is_respected_independently_of_auto_switch() {
+        for provider in [0, 1] {
+            for alerts in [false, true] {
+                for automatic in [false, true] {
+                    for eligible in [false, true] {
+                        let mut s = initial(true, 0., 0);
+                        select_provider(&mut s, provider);
+                        s.active = Some(0);
+                        refresh_slots(&mut s);
+                        s.settings.usage_alerts = alerts;
+                        s.settings.auto_switch = automatic;
+                        s.settings.accounts[0]
+                            .usage
+                            .as_mut()
+                            .unwrap()
+                            .session
+                            .as_mut()
+                            .unwrap()
+                            .used = 90.;
+                        let target = s.settings.accounts[1].usage.as_mut().unwrap();
+                        target.session.as_mut().unwrap().used = if eligible { 20. } else { 95. };
+                        target.weekly.as_mut().unwrap().used = if eligible { 20. } else { 95. };
+                        evaluate_limits(&mut s);
+                        if automatic && eligible {
+                            assert!(matches!(s.view, View::AutoSwitch(1)));
+                        } else if alerts {
+                            assert!(matches!(s.view, View::Notice(..)));
+                        } else {
+                            assert_eq!(s.view, View::Home);
+                            assert_eq!(s.pulse_until, 0.);
+                            assert!(s.alerted.is_empty());
+                        }
+                    }
+                }
+            }
+        }
     }
     #[test]
     fn alert_is_once_per_crossing_and_collapse_cancels_countdown() {
