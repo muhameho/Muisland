@@ -1,10 +1,11 @@
 #!/usr/bin/python3
 """Architecture-independent entry point; uses distro-maintained GTK/WebKit."""
 
-import pathlib, runpy, sys
+import os, pathlib, runpy, sys
 
 sys.dont_write_bytecode = True
 root = pathlib.Path(__file__).resolve().parent
+os.environ["MUISLAND_EXECUTABLE"] = str(pathlib.Path(__file__).resolve())
 sys.path.insert(0, str(root))
 try:
     runpy.run_path(

@@ -6,7 +6,7 @@ if [[ "${1:-}" == --source ]]; then exec python3 linux/package-source.py; fi
 command -v cargo >/dev/null || { echo 'Install Rust using rustup first.' >&2; exit 1; }
 cargo build --release --locked
 ./target/release/muisland --check-env
-version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1 | tr -d '\r')"
 stage="$(mktemp -d)"
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p dist
@@ -23,7 +23,7 @@ Version: $version
 Architecture: $architecture
 Maintainer: Muisland contributors
 Depends: python3 (>= 3.10), python3-gi, python3-gi-cairo, python3-cryptography, gir1.2-gtk-3.0, gir1.2-webkit2-4.1, libsecret-tools
-Recommends: gnome-keyring, gir1.2-gtklayershell-0.1, xwayland
+Recommends: gir1.2-ayatanaappindicator3-0.1, gnome-keyring, gir1.2-gtklayershell-0.1, xwayland
 Section: utils
 Priority: optional
 Description: Floating Claude and Codex account and usage companion

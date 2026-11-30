@@ -42,9 +42,12 @@ fn main() {
 p=json.load(sys.stdin)
 backend=types.ModuleType('backend')
 sys.modules['backend']=backend
+desktop=types.ModuleType('codex_desktop')
+sys.modules['codex_desktop']=desktop
 MUISLAND_HTML=p['html']
 MUISLAND_VERSION=p['version']
 try:
+    exec(p['codex_desktop'],desktop.__dict__)
     exec(p['backend'],backend.__dict__)
     exec(p['app'])
 except ImportError:
@@ -55,6 +58,10 @@ except ImportError:
         .arg("-c")
         .arg(bootstrap)
         .args(std::env::args().skip(1))
+        .env(
+            "MUISLAND_EXECUTABLE",
+            std::env::current_exe().unwrap_or_default(),
+        )
         .stdin(Stdio::piped())
         .spawn()
     {
@@ -64,7 +71,7 @@ except ImportError:
             std::process::exit(1)
         }
     };
-    let payload = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"backend":include_str!("../linux/backend.py"),"html":include_str!("../linux/island.html"),"app":include_str!("../linux/app.py")});
+    let payload = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"backend":include_str!("../linux/backend.py"),"codex_desktop":include_str!("../linux/codex_desktop.py"),"html":include_str!("../linux/island.html"),"app":include_str!("../linux/app.py")});
     let result = serde_json::to_writer(child.stdin.take().unwrap(), &payload);
     if result.is_err() {
         let _ = child.kill();

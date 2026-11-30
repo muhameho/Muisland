@@ -1,8 +1,8 @@
 """GTK/WebKit shell. Windows keeps its existing native Rust renderer."""
 
-import argparse, json, os, sys, threading, time, fcntl, math, socket
+import argparse, json, os, sys, threading, time, fcntl, math, socket, subprocess
 from pathlib import Path
-from backend import Service, clamped_position, autostart_path, set_autostart
+from backend import Service, clamped_position, autostart_path, set_autostart, HANDOFF_REQUEST, CONTINUE_REQUEST, discover_handoffs, cowork_link
 
 if os.environ.get("DISPLAY") and "GDK_BACKEND" not in os.environ:
     os.environ["GDK_BACKEND"] = "x11"
@@ -13,7 +13,17 @@ try:
     gi.require_version("WebKit2", "4.1")
 except ValueError:
     gi.require_version("WebKit2", "4.0")
-from gi.repository import Gtk, Gdk, GLib, WebKit2
+from gi.repository import Gtk, Gdk, GLib, WebKit2, Gio
+
+AppIndicator = None
+for namespace in ("AyatanaAppIndicator3", "AppIndicator3"):
+    try:
+        gi.require_version(namespace, "0.1")
+        import importlib
+        AppIndicator = importlib.import_module("gi.repository." + namespace)
+        break
+    except (ValueError, ImportError):
+        continue
 
 try:
     gi.require_version("GtkLayerShell", "0.1")
@@ -21,6 +31,37 @@ try:
 except (ValueError, ImportError):
     GtkLayerShell = None
 import cairo
+
+# An isolated X11 connection keeps hotkey errors separate from GTK's connection.
+X11_SHORTCUT = r'''
+import ctypes as c, ctypes.util, sys, time, os
+c.CDLL(None).prctl(1,15)
+if os.getppid() == 1: sys.exit(2)
+x = c.CDLL(ctypes.util.find_library("X11"))
+x.XOpenDisplay.argtypes = [c.c_char_p]; x.XOpenDisplay.restype = c.c_void_p
+x.XDefaultRootWindow.argtypes = [c.c_void_p]; x.XDefaultRootWindow.restype = c.c_ulong
+x.XStringToKeysym.argtypes = [c.c_char_p]; x.XStringToKeysym.restype = c.c_ulong
+x.XKeysymToKeycode.argtypes = [c.c_void_p,c.c_ulong]; x.XKeysymToKeycode.restype = c.c_uint
+x.XGrabKey.argtypes = [c.c_void_p,c.c_int,c.c_uint,c.c_ulong,c.c_int,c.c_int,c.c_int]
+x.XSync.argtypes = [c.c_void_p,c.c_int]
+x.XNextEvent.argtypes = [c.c_void_p,c.c_void_p]
+d = x.XOpenDisplay(None)
+if not d: sys.exit(2)
+failed = []
+handler_type = c.CFUNCTYPE(c.c_int,c.c_void_p,c.c_void_p)
+handler = handler_type(lambda *_: (failed.append(True),0)[1])
+x.XSetErrorHandler.argtypes = [handler_type]; x.XSetErrorHandler(handler)
+root = x.XDefaultRootWindow(d); code = x.XKeysymToKeycode(d,x.XStringToKeysym(b"m"))
+for locks in (0,2,16,18): x.XGrabKey(d,code,12|locks,root,False,1,1)
+x.XSync(d,False)
+if failed: sys.exit(3)
+print("ready",flush=True)
+event = (c.c_long * 24)(); previous = 0
+while True:
+    x.XNextEvent(d,c.byref(event))
+    if c.cast(event,c.POINTER(c.c_int))[0] == 2 and time.monotonic()-previous > .4:
+        previous=time.monotonic(); print("toggle",flush=True)
+'''
 
 
 def main():
@@ -43,6 +84,7 @@ def main():
         help="Return the island to the primary monitor",
     )
     parser.add_argument("--quit", action="store_true", help="Quit the running island")
+    parser.add_argument("--open-codex-desktop", action="store_true", help="Open Codex Desktop with a separate sign-in from Terminal")
     parser.add_argument(
         "--diagnose-usage",
         action="store_true",
@@ -52,6 +94,10 @@ def main():
     parser.add_argument("--check-env", action="store_true")
     parser.add_argument("--smoke-test", action="store_true")
     args = parser.parse_args()
+    if args.open_codex_desktop:
+        import codex_desktop
+        codex_desktop.open_desktop()
+        return
     if args.diagnose_usage:
         from backend import claude_diagnostics
 
@@ -204,6 +250,8 @@ def main():
     try:
         Gtk.main()
     finally:
+        if app.shortcut is not None:
+            app.shortcut.terminate()
         app.save_position()
         control.close()
         socket_path.unlink(missing_ok=True)
@@ -224,6 +272,18 @@ class Shell:
         self.placed = {}
         self.layer_monitors = {}
         self.open = False
+        self.in_tray = False
+        self.tray = None
+        self.indicator = None
+        self.tray_language = None
+        self.tray_icon_path = None
+        self.tray_key = None
+        self.shortcut = None
+        self.shortcut_failed = False
+        self.handoff_since = None
+        self.handoff_folders = []
+        self.handoff_ready = False
+        self.handoff_scanning = False
         self.dragging = False
         self.down = None
         self.drag_anchor = self.floating
@@ -238,6 +298,7 @@ class Shell:
         self.clamping = False
         self.requests = 0
         self.smoke_ok = False
+        self.timers = []
         self.fades = {}
         self.outside_buttons = 0
         self.backdrops = []
@@ -261,10 +322,11 @@ class Shell:
         self.windows["float"].show_all()
         self.move_float()
         self.windows["float"].present()
-        GLib.timeout_add(5000, self.refresh)
-        GLib.timeout_add(1000, self.push)
+        self.sync_desktop_controls()
+        self.timers.append(GLib.timeout_add(5000, self.refresh))
+        self.timers.append(GLib.timeout_add(1000, self.push))
         if not self.wayland:
-            GLib.timeout_add(16, self.watch_outside_click)
+            self.timers.append(GLib.timeout_add(16, self.watch_outside_click))
         if self.service.preview:
             GLib.timeout_add(150, lambda: (self.show_menu(), False)[1])
 
@@ -386,6 +448,8 @@ class Shell:
 
     def push(self):
         try:
+            self.sync_desktop_controls()
+            self.scan_handoff()
             self.service.check_limits()
             state = self.service.state()
             alert = state.get("usage_alert")
@@ -395,12 +459,15 @@ class Shell:
             state["version"] = globals().get("MUISLAND_VERSION", "development")
             state["desktop"] = {
                 "autostart": autostart_path().exists(),
+                "tray_supported": bool(self.indicator.props.connected if self.indicator else self.tray and self.tray.is_embedded()),
+                "hotkey_supported": not self.wayland and not self.shortcut_failed,
                 "backend": (
                     "Wayland layer shell"
                     if self.layer
                     else "Wayland managed window" if self.wayland else "X11 / XWayland"
                 ),
             }
+            state["handoff"] = {"copied":self.handoff_since is not None,"ready":self.handoff_ready,"folders":list(self.handoff_folders),"folder":self.service.settings.get("handoff_folder")}
             if hasattr(self.service, "startup_error"):
                 state["error"] = self.service.startup_error
             for role in self.views:
@@ -408,6 +475,154 @@ class Shell:
         except Exception:
             pass
         return True
+
+    def scan_handoff(self):
+        if self.handoff_since is None or self.handoff_ready or self.handoff_scanning or self.service.preview:
+            return
+        self.handoff_scanning = True
+        since = self.handoff_since
+        def scan():
+            try:
+                roots = [Path.home()]
+                selected = self.service.settings.get("handoff_folder")
+                if selected and not Path(selected).is_relative_to(Path.home()):
+                    roots.insert(0,Path(selected))
+                found = discover_handoffs(since,roots)
+                def apply():
+                    if self.handoff_since == since:
+                        self.handoff_folders = sorted(set(self.handoff_folders + found))
+                    self.handoff_scanning = False
+                    return False
+                GLib.idle_add(apply)
+            except (ValueError,OSError):
+                self.handoff_scanning = False
+        threading.Thread(target=scan,daemon=True).start()
+
+    def handoff_action(self, action, data):
+        arabic = self.service.settings.get("language") == "ar"
+        if action == "handoff_dismiss":
+            self.handoff_since = None
+            self.handoff_folders = []
+            self.handoff_ready = False
+        elif action in ("handoff_copy", "handoff_continue"):
+            text = HANDOFF_REQUEST if action == "handoff_copy" else CONTINUE_REQUEST
+            if arabic:
+                text = ("سأبدّل حساب Claude وأكمل هذه المهمة في جلسة Cowork جديدة. احفظ ملف HANDOFF.md في المستوى الأعلى لمجلد العمل يتضمن الهدف، وما تم إنجازه والملفات التي تغيّرت، وما تبقّى كقائمة مهام، والقرارات والقيود وأوامر وروابط المتابعة. اجعله مكتفيًا بذاته وأكد بعد الحفظ فقط." if action == "handoff_copy" else "اقرأ HANDOFF.md في هذا المجلد وتابع المهمة من حيث توقفت. لخّص الوضع الحالي في سطرين ثم أكمل أول بند لم يُنجز وحدّث الملف مع إنجاز المهام.")
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(text,-1)
+            if action == "handoff_copy" and self.handoff_since is None:
+                self.handoff_since = time.time()
+                self.handoff_folders = []
+                self.handoff_ready = False
+        elif action == "handoff_choose":
+            chooser = Gtk.FileChooserDialog(title="اختر مجلد المهمة" if arabic else "Choose the task folder", transient_for=self.windows["menu"], action=Gtk.FileChooserAction.SELECT_FOLDER)
+            chooser.add_buttons(Gtk.STOCK_CANCEL,Gtk.ResponseType.CANCEL,Gtk.STOCK_OPEN,Gtk.ResponseType.OK)
+            try:
+                if chooser.run() == Gtk.ResponseType.OK:
+                    folder = str(Path(chooser.get_filename()).resolve(strict=True))
+                    self.service.handle("settings",{"handoff_folder":folder})
+            finally:
+                chooser.destroy()
+        elif action == "handoff_open":
+            folders = self.handoff_folders or [self.service.settings.get("handoff_folder")]
+            index = data.get("index",0)
+            if not isinstance(index,int) or index < 0 or index >= len(folders) or not folders[index]:
+                raise ValueError("Choose a project folder first")
+            if not self.service.preview:
+                Gio.AppInfo.launch_default_for_uri(cowork_link(folders[index]),None)
+        self.push()
+
+    def sync_desktop_controls(self):
+        settings = self.service.settings
+        if self.indicator is None and AppIndicator and settings.get("tray", True):
+            self.indicator = AppIndicator.Indicator.new("muisland", "io.github.muhameho.Muisland", AppIndicator.IndicatorCategory.APPLICATION_STATUS)
+            self.indicator.set_title("Muisland")
+        if self.indicator:
+            self.indicator.set_status(AppIndicator.IndicatorStatus.ACTIVE if settings.get("tray", True) else AppIndicator.IndicatorStatus.PASSIVE)
+            if self.tray_language != settings.get("language"):
+                menu = self.build_tray_menu()
+                self.indicator.set_menu(menu)
+                self.indicator.set_secondary_activate_target(menu.get_children()[0])
+                self.tray_language = settings.get("language")
+        if self.tray is None and not self.indicator and not self.wayland and settings.get("tray", True):
+            self.tray = Gtk.StatusIcon()
+            self.tray.set_title("Muisland")
+            self.tray.connect("activate", lambda *_: self.show_menu())
+            self.tray.connect("popup-menu", self.tray_menu)
+        if self.tray or self.indicator:
+            if self.tray:
+                self.tray.set_visible(settings.get("tray", True))
+            current = next((a for a in self.service.state()["accounts"] if a["active"]), None)
+            usage = (current or {}).get("usage") or {}
+            values = [usage.get(window) for window in ("session", "weekly")]
+            key = (self.service.settings["provider"], repr(values))
+            if self.tray_key != key:
+                surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 32, 32)
+                context = cairo.Context(surface)
+                for radius, window in zip((9, 14), values):
+                    context.set_line_width(3)
+                    context.set_source_rgba(.5, .5, .6, .3)
+                    context.arc(16,16,radius,0,math.tau); context.stroke()
+                    percent = (window or {}).get("used", 0)
+                    context.set_source_rgb(*((1,.35,.4) if percent >= 84 else (1,.7,.28) if percent >= 75 else (.55,.48,1)))
+                    context.arc(16,16,radius,-math.pi/2,-math.pi/2+math.tau*max(0,min(100,percent))/100); context.stroke()
+                if self.indicator:
+                    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "muisland/tray"
+                    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    import hashlib
+                    icon = cache / (hashlib.sha256(repr(key).encode()).hexdigest()[:16] + ".png")
+                    surface.write_to_png(str(icon))
+                    self.indicator.set_icon_full(str(icon),"Muisland usage")
+                    if self.tray_icon_path and self.tray_icon_path != icon:
+                        self.tray_icon_path.unlink(missing_ok=True)
+                    self.tray_icon_path = icon
+                else:
+                    self.tray.set_from_pixbuf(Gdk.pixbuf_get_from_surface(surface,0,0,32,32))
+                    self.tray.set_tooltip_text("Muisland · " + self.service.settings["provider"].title())
+                self.tray_key = key
+        want_shortcut = settings.get("hotkey", True) and not self.wayland and not self.service.preview
+        if want_shortcut and self.shortcut is None and not self.shortcut_failed:
+            self.shortcut = subprocess.Popen([sys.executable,"-u","-c",X11_SHORTCUT], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            GLib.io_add_watch(self.shortcut.stdout, GLib.IO_IN | GLib.IO_HUP, self.shortcut_event)
+        elif not want_shortcut and self.shortcut is not None:
+            self.shortcut.terminate()
+            self.shortcut = None
+            self.shortcut_failed = False
+        if not self.open:
+            if self.in_tray or not settings.get("show_island", True):
+                self.windows["float"].hide()
+            else:
+                self.windows["float"].show_all()
+
+    def shortcut_event(self, stream, condition):
+        if condition & GLib.IO_HUP:
+            if self.shortcut is not None and stream is self.shortcut.stdout:
+                self.shortcut = None
+                self.shortcut_failed = True
+            return False
+        line = stream.readline().strip()
+        if line == b"toggle":
+            self.close_menu() if self.open else self.show_menu()
+        return True
+
+    def build_tray_menu(self):
+        menu = Gtk.Menu()
+        arabic = self.service.settings.get("language") == "ar"
+        for label, action in [(("فتح Muisland" if arabic else "Open Muisland"), self.show_menu), (("إنهاء Muisland" if arabic else "Quit Muisland"), self.request_quit)]:
+            item = Gtk.MenuItem(label=label)
+            item.connect("activate", lambda _, action=action: action())
+            menu.append(item)
+        menu.show_all()
+        return menu
+
+    def tray_menu(self, icon, button, timestamp):
+        menu = self.build_tray_menu()
+        menu.popup(None,None,None,None,button,timestamp)
+
+    def minimize_to_tray(self):
+        self.in_tray = True
+        self.close_menu()
+        self.windows["float"].hide()
+        self.windows["bubble"].hide()
 
     def area(self):
         display = Gdk.Display.get_default()
@@ -646,6 +861,7 @@ class Shell:
         return True
 
     def show_menu(self):
+        self.in_tray = False
         self.prepare_outside_click()
         self.open = True
         self.windows["bubble"].hide()
@@ -679,7 +895,10 @@ class Shell:
         self.fade("menu", False)
         self.resize_all()
         self.move_float()
-        self.windows["float"].show_all()
+        if self.service.settings.get("show_island", True) and not self.in_tray:
+            self.windows["float"].show_all()
+        else:
+            self.windows["float"].hide()
         self.windows["float"].set_opacity(1.0)
         self.push()
 
@@ -867,6 +1086,17 @@ class Shell:
             self.reset_position()
             answer(True, {})
             return
+        if action in ("handoff_copy", "handoff_continue", "handoff_choose", "handoff_open", "handoff_dismiss"):
+            try:
+                self.handoff_action(action,data)
+                answer(True,dict(self.service.state(),handoff={"copied":self.handoff_since is not None,"ready":self.handoff_ready,"folders":list(self.handoff_folders),"folder":self.service.settings.get("handoff_folder")}))
+            except (OSError,ValueError,GLib.Error):
+                answer(False,"Could not open the project folder. Choose it again and retry.")
+            return
+        if action == "minimize":
+            self.minimize_to_tray()
+            answer(True, {})
+            return
         if action == "autostart":
             try:
                 if not self.service.preview:
@@ -888,21 +1118,30 @@ class Shell:
                 value = self.service.handle(action, data)
                 if not self.open and not self.service.busy:
                     self.service.handle("discard")
-                extra = value.get("notice") if isinstance(value, dict) else None
+                extra = {key: value[key] for key in ("notice", "terminal_busy", "terminal_only", "codex_setup_required", "codex_launch_failed") if key in value} if isinstance(value, dict) else {}
                 if not (isinstance(value, dict) and "folder" in value):
-                    notice = value.get("notice") if isinstance(value, dict) else None
                     value = self.service.state()
-                    if notice:
-                        value["notice"] = notice
                 if extra:
-                    value["notice"] = extra
+                    value.update(extra)
+                switched_handoff = (action == "switch" and self.service.settings["provider"] == "claude" and self.service.switches_desktop("claude") and self.handoff_since is not None and not extra.get("terminal_busy"))
+                def finish_handoff():
+                    if switched_handoff:
+                        self.handoff_ready = True
+                        self.handoff_action("handoff_continue",{})
+                        folders = self.handoff_folders or [self.service.settings.get("handoff_folder")]
+                        if folders and folders[0]:
+                            try:
+                                self.handoff_action("handoff_open",{})
+                            except (OSError,ValueError,GLib.Error):
+                                pass
                 GLib.idle_add(
                     lambda: (
+                        finish_handoff(),
                         answer(True, value),
                         self.resize_all(),
                         self.push(),
                         False,
-                    )[3]
+                    )[4]
                 )
             except Exception as error:
                 if not self.open and not self.service.busy:

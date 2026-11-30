@@ -5,7 +5,7 @@ set -euo pipefail
 . /etc/os-release
 case "${ID:-}" in
   ubuntu|debian|linuxmint|pop|elementary|zorin|kali|raspbian|neon)
-    packages=(python3 python3-gi python3-gi-cairo python3-cryptography gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libsecret-tools gnome-keyring gir1.2-gtklayershell-0.1 xwayland)
+    packages=(python3 python3-gi python3-gi-cairo python3-cryptography gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libsecret-tools gnome-keyring gir1.2-ayatanaappindicator3-0.1 gir1.2-gtklayershell-0.1 xwayland)
     command=(apt-get install -y "${packages[@]}"); update=(apt-get update) ;;
   fedora|nobara)
     command=(dnf install -y python3 python3-gobject python3-cairo python3-cryptography gtk3 webkit2gtk4.1 libsecret gnome-keyring gtk-layer-shell xorg-x11-server-Xwayland); update=() ;;

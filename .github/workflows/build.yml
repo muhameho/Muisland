@@ -39,8 +39,9 @@ jobs:
           printf 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu %s-security main restricted universe multiverse\n' "$VERSION_CODENAME" >> "$sources"
           apt_options=(-o "Dir::Etc::sourcelist=$sources" -o 'Dir::Etc::sourceparts=-' -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
           sudo apt-get "${apt_options[@]}" update
-          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends python3-gi python3-gi-cairo python3-cryptography gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libsecret-tools gnome-keyring gir1.2-gtklayershell-0.1 dbus-x11 xvfb xauth sway desktop-file-utils
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends python3-gi python3-gi-cairo python3-cryptography gir1.2-ayatanaappindicator3-0.1 gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libsecret-tools gnome-keyring gir1.2-gtklayershell-0.1 dbus-x11 xvfb xauth sway desktop-file-utils
       - run: python3 -m unittest discover -s linux -v
+      - run: dbus-run-session -- xvfb-run -a python3 -m unittest discover -s linux -p test_ui.py -v
       - run: dbus-run-session -- bash linux/keyring_test.sh
       - run: bash build.sh --deb
       - run: bash build.sh --tar
@@ -66,6 +67,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: docker build --build-arg DISTRO=debian:12 -f linux/Dockerfile.test -t muisland-debian .
       - run: docker run --rm muisland-debian
+      - run: docker run --rm muisland-debian dbus-run-session -- xvfb-run -a python3 -m unittest discover -s linux -p test_ui.py -v
       - run: docker run --rm muisland-debian dbus-run-session -- bash linux/keyring_test.sh
       - run: docker run --rm --user 65534:65534 --env HOME=/tmp/muisland-test muisland-debian dbus-run-session -- bash linux/wayland-test.sh
 
@@ -88,5 +90,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: docker build --build-arg DISTRO=${{ matrix.distro }} -f linux/Dockerfile.runtime -t muisland-runtime .
       - run: docker run --rm muisland-runtime
+      - run: docker run --rm muisland-runtime dbus-run-session -- xvfb-run -a python3 -m unittest discover -s linux -p test_ui.py -v
       - run: docker run --rm --user 65534:65534 --env HOME=/tmp/muisland-test muisland-runtime dbus-run-session -- bash linux/keyring_test.sh
       - run: docker run --rm --user 65534:65534 --env HOME=/tmp/muisland-test muisland-runtime dbus-run-session -- bash linux/wayland-test.sh
