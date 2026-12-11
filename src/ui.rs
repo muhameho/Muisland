@@ -2758,6 +2758,21 @@ fn general_page(
 }
 fn backup_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, row: &RowFn) -> f32 {
     let t = s.theme();
+    y = section(c, s, y, s.tr("ACCOUNT TRANSFER"));
+    for (action, label) in [
+        (Action::ExportAccounts, s.tr("Export accounts")),
+        (Action::ImportAccounts, s.tr("Import accounts")),
+    ] {
+        button(c, s, m, r(PAD, y, PW - 2. * PAD, 42.), action, label, Style::Secondary, None);
+        row(action, y, 42., rows);
+        y += 50.;
+    }
+    y += c.paragraph(
+        s.tr("Choose which accounts to export. Import keeps your existing accounts."),
+        r(PAD + 2., y, PW - 2. * PAD - 4., 60.),
+        font(11.5, 400),
+        t.muted,
+    ) + 18.;
     if s.settings.provider == 0 {
         y = section(c, s, y, s.tr("SESSIONS"));
         let h = toggle_row(
