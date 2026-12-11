@@ -32,6 +32,8 @@ mod system;
 #[cfg(windows)]
 mod theme;
 #[cfg(windows)]
+mod transfer;
+#[cfg(windows)]
 mod ui;
 #[cfg(windows)]
 mod usage;

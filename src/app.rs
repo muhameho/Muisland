@@ -141,6 +141,8 @@ pub enum Action {
     /// Opens a settings category.
     Category(u8),
     OpenBackups,
+    ExportAccounts,
+    ImportAccounts,
     /// Asks before quitting.
     Quit,
     /// Quits for real (after confirmation, or when Windows asks the app to close).
@@ -244,6 +246,7 @@ pub struct State {
     /// The folder dialog is open: losing focus must not collapse the panel.
     picking: bool,
     folder_rx: Option<mpsc::Receiver<Option<String>>>,
+    transfer_rx: Option<mpsc::Receiver<Result<bool, String>>>,
     /// Project folders where HANDOFF.md was saved since the request was copied.
     pub handoff_folders: Vec<String>,
     handoff_since: Option<std::time::SystemTime>,
@@ -557,6 +560,9 @@ pub fn status(s: &mut State, message: impl Into<String>, error: bool) {
 }
 fn persist(s: &mut State) {
     s.dirty = true;
+    if s.transfer_rx.is_some() {
+        return;
+    }
     s.settings.position = Some(s.float_position);
     if !s.preview && s.settings.save().is_err() {
         let m = s.tr("Could not save your preferences");
@@ -673,7 +679,7 @@ pub fn refresh_slots(s: &mut State) {
         .resize(s.settings.accounts.len(), String::new());
 }
 fn sync(s: &mut State) {
-    if s.sync.is_some() || s.worker.is_some() {
+    if s.sync.is_some() || s.worker.is_some() || s.transfer_rx.is_some() {
         return;
     }
     let now = s.now();
@@ -739,7 +745,7 @@ fn sync(s: &mut State) {
     });
 }
 pub fn begin(s: &mut State, op: Op, confirmed: bool) {
-    if s.worker.is_some() {
+    if s.worker.is_some() || s.transfer_rx.is_some() {
         let m = s.tr("Please wait for the current action");
         status(s, m, false);
         return;
@@ -1311,6 +1317,9 @@ fn select_provider(s: &mut State, provider: usize) {
     s.transition = 1.;
 }
 pub fn activate(s: &mut State, a: Action) {
+    if s.transfer_rx.is_some() {
+        return;
+    }
     if !matches!(a, Action::Confirm) {
         s.auto_due = None;
     }
@@ -1630,6 +1639,8 @@ pub fn activate(s: &mut State, a: Action) {
         }
         Action::Rollback => begin(s, Op::Rollback, false),
         Action::Recover => begin(s, Op::Recover, false),
+        Action::ExportAccounts => open_transfer(s, true),
+        Action::ImportAccounts => open_transfer(s, false),
         Action::Quit => {
             if s.worker.is_some() {
                 let m = s.tr("Wait for the current action before quitting");
@@ -1664,6 +1675,69 @@ pub fn activate(s: &mut State, a: Action) {
         }
     }
 }
+fn open_transfer(s: &mut State, export: bool) {
+    if s.worker.is_some() || s.picking || s.preview {
+        let message = s.tr(if s.preview {
+            "Account transfer is available outside preview mode"
+        } else {
+            "Wait for the current action before transferring accounts"
+        });
+        status(s, message, false);
+        return;
+    }
+    discard_drafts(s);
+    persist(s);
+    s.auto_due = None;
+    s.generation += 1;
+    s.sync = None;
+    s.picking = true;
+    let owner = s.hwnd as usize;
+    let language = s.settings.language;
+    let (tx, rx) = mpsc::channel();
+    s.transfer_rx = Some(rx);
+    let message = s.tr("Account transfer is open");
+    status(s, message, false);
+    std::thread::spawn(move || {
+        let _ = tx.send(crate::transfer::show(export, owner, language));
+    });
+}
+
+fn finish_transfer(s: &mut State, result: Result<bool, String>) {
+    s.transfer_rx = None;
+    s.picking = false;
+    s.generation += 1;
+    s.sync = None;
+    s.polls.clear();
+    s.sync_next = 0.;
+    match Settings::load() {
+        Ok(settings) => {
+            s.settings = settings;
+            refresh_slots(s);
+            s.tray_key.clear();
+        }
+        Err(e) => {
+            let title = s.tr("Couldn't finish this action");
+            notice(s, title, e.to_string(), true);
+            return;
+        }
+    }
+    navigate(s, View::Section(4), true);
+    match result {
+        Ok(true) => {
+            let message = s.tr("Account transfer finished");
+            status(s, message, false);
+        }
+        Ok(false) => s.status.clear(),
+        Err(error) => {
+            let title = s.tr("Couldn't finish this action");
+            notice(s, title, error, true);
+        }
+    }
+    if !s.hwnd.is_null() {
+        unsafe { SetForegroundWindow(s.hwnd) };
+    }
+}
+
 fn open_details(s: &mut State, i: usize, backwards: bool) {
     s.edit = s.settings.accounts[i].name.encode_utf16().collect();
     s.caret = s.edit.len();
@@ -2041,6 +2115,13 @@ pub fn animate(s: &mut State, dt: f32, t: f32) -> bool {
 }
 /// One simulation + presentation step. Returns true while animating.
 unsafe fn frame(hwnd: HWND, s: &mut State) -> bool {
+    if let Some(result) = s.transfer_rx.as_ref().and_then(|rx| match rx.try_recv() {
+        Ok(result) => Some(result),
+        Err(mpsc::TryRecvError::Disconnected) => Some(Err("Account transfer stopped unexpectedly.".into())),
+        Err(mpsc::TryRecvError::Empty) => None,
+    }) {
+        finish_transfer(s, result);
+    }
     let now = Instant::now();
     let dt = now.duration_since(s.last).as_secs_f32().clamp(0., 0.05);
     s.last = now;
@@ -3034,6 +3115,7 @@ pub fn initial(preview: bool, anchor: f32, top: i32) -> State {
         handoff_ready: false,
         picking: false,
         folder_rx: None,
+        transfer_rx: None,
         handoff_folders: Vec::new(),
         handoff_since: None,
         handoff_rx: None,
@@ -3471,6 +3553,27 @@ fn compose_side_by_side(island: &Surface, card: &Surface, card_right: bool) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn account_transfer_pauses_mutations_and_usage_polling() {
+        let mut s = initial(true, 0., 0);
+        let (_tx, rx) = mpsc::channel();
+        s.transfer_rx = Some(rx);
+        let count = s.settings.accounts.len();
+        let theme = s.settings.theme;
+        let position = s.settings.position;
+        activate(&mut s, Action::Add);
+        activate(&mut s, Action::CodexTab);
+        activate(&mut s, Action::Theme((theme + 1) % theme::COUNT));
+        begin(&mut s, Op::Save(0), true);
+        sync(&mut s);
+        persist(&mut s);
+        assert_eq!(s.settings.accounts.len(), count);
+        assert_eq!(s.settings.provider, 0);
+        assert_eq!(s.settings.theme, theme);
+        assert_eq!(s.settings.position, position);
+        assert!(s.worker.is_none());
+        assert!(s.sync.is_none());
+    }
     fn sample() -> State {
         let mut s = initial(true, 0., 0);
         s.gfx = Some(Rc::new(Gfx::new().unwrap()));

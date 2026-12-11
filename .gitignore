@@ -11,6 +11,8 @@
 /account-*/
 /muisland-settings.bin
 /local-backups/
+/*.muisland
+/*.muisland.*.partial
 /removed-accounts/
 /saved-versions/
 /recovered/

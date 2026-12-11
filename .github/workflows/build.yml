@@ -2,7 +2,7 @@ name: Windows and Linux builds
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'linux/**', 'Cargo.*', 'build.sh', '.github/workflows/build.yml']
+    paths: ['src/**', 'linux/**', 'scripts/AccountTransfer*', 'scripts/CompileTransferHost.ps1', 'scripts/test-account-transfer.ps1', 'transfer-accounts.ps1', 'Cargo.*', 'build.sh', '.github/workflows/build.yml']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -13,6 +13,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: cargo test --locked
+      - name: Test encrypted account transfer and selection
+        shell: powershell
+        run: .\scripts\test-account-transfer.ps1
+      - name: Compile windowed account transfer host
+        shell: powershell
+        run: .\scripts\CompileTransferHost.ps1
       - run: cargo build --release --locked
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

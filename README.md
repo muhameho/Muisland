@@ -146,7 +146,7 @@ bash build.sh
 ./target/release/muisland
 ```
 
-To build a Debian/Ubuntu package, run `bash build.sh --deb`, then install the resulting `dist/muisland_0.8.1_<architecture>.deb` using `sudo apt install ./muisland_0.8.1_amd64.deb`. `bash build.sh --tar` creates a compiled archive; `bash build.sh --source` creates an architecture-independent **linux-any** archive with the Python/GTK runtime, a distro dependency helper, per-user installer, and desktop icon. Use linux-any for Fedora/Arch/openSUSE/Alpine and other compatible native-library environments. See the [Linux installation and desktop guide](docs/LINUX.md). The build workflow also provides Windows and Ubuntu artifacts under [GitHub Actions](https://github.com/muhameho/Muisland/actions/workflows/build.yml).
+To build a Debian/Ubuntu package, run `bash build.sh --deb`, then install the resulting `dist/muisland_0.9.0_<architecture>.deb` using `sudo apt install ./muisland_0.8.1_amd64.deb`. `bash build.sh --tar` creates a compiled archive; `bash build.sh --source` creates an architecture-independent **linux-any** archive with the Python/GTK runtime, a distro dependency helper, per-user installer, and desktop icon. Use linux-any for Fedora/Arch/openSUSE/Alpine and other compatible native-library environments. See the [Linux installation and desktop guide](docs/LINUX.md). The build workflow also provides Windows and Ubuntu artifacts under [GitHub Actions](https://github.com/muhameho/Muisland/actions/workflows/build.yml).
 
 - **X11:** floating placement, corner clamping, dragging, and an independent hover window.
 - **Wayland sessions with XWayland:** the port selects the X11 backend when `DISPLAY` is available, retaining those placement controls.
@@ -286,6 +286,20 @@ On Windows, Muisland keeps `%LOCALAPPDATA%\ClaudeIsland` for compatibility:
 On Linux, data is stored in `$XDG_DATA_HOME/muisland` (default `~/.local/share/muisland`). Settings, provider snapshots, archived profiles, and backup chunks use AES-256-GCM; the random master key is stored in Secret Service. Files are private to the user (data root 0700, encrypted files 0600). Recovery output is deliberately decrypted in a separate `recovered` directory.
 
 Windows encryption uses DPAPI and is tied to the current Windows user. It does not protect against other software running as that user. Treat snapshots, backups, and recovered files as sensitive; do not commit or share them.
+
+### Transfer saved accounts between Windows computers
+
+Open **Settings → Backup & recovery** on Windows. The **Export accounts** and **Import accounts** buttons open dialogs in English or Arabic, matching the app language. The executable includes the transfer tools.
+
+1. On the original computer, choose **Export accounts**. Check one account or several accounts, or use **Select all**. Saved Claude and Codex accounts appear together with their app names.
+2. Choose a new `.muisland` filename and a password of at least 12 characters, then choose **Export selected**.
+3. Copy the encrypted file to the second computer. Choose **Import accounts**, select that file, enter the same password, and import. The account list refreshes when the dialog closes.
+
+The tool transfers saved Claude Desktop, saved Claude Code sign-ins associated with those accounts, and Codex file-auth profiles. It rewraps Chromium's inner encryption key and legacy DPAPI cookies, then protects each imported file with the destination Windows user's DPAPI keys. The transfer file uses AES-256-CBC with encrypt-then-HMAC-SHA256 authentication and PBKDF2-HMAC-SHA256 with 600,000 iterations and a random salt. Password fields are masked. Account changes and settings writes pause while the transfer dialog is open.
+
+Import adds accounts to free slots, skips identities already saved locally, preserves local preferences, and keeps the previous complete store beside `ClaudeIsland` in a `ClaudeIsland.before-import-*` folder. If the destination's settings cannot be decrypted, its account list is rebuilt from the import and the previous store is kept. Interrupted directory replacement is recovered on the next transfer operation.
+
+Export must run on the original Windows profile. A folder already copied from another machine cannot supply the missing DPAPI keys. Existing saved sessions must still be valid with the provider. Chromium app-bound encryption is reported as unsupported before creating an export. Cloud chats, external projects, and local chat backups are outside the account transfer file.
 
 ## Troubleshooting
 
