@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://identitytoolkit.googleapis.com; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
+  <meta name="theme-color" content="#0c0f18">
+  <title>Confirm your email · MuIsland</title>
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="verify.js"></script>
+</head>
+<body>
+  <header class="header">
+    <a class="brand" href="../" aria-label="MuIsland home"><img src="logo.svg" alt="" width="38" height="38"><span>MuIsland</span></a>
+    <button class="language" id="language" type="button" aria-label="Switch to Arabic">العربية <span aria-hidden="true">↗</span></button>
+  </header>
+  <main>
+    <section class="intro" aria-labelledby="headline">
+      <p class="eyebrow" id="eyebrow">YOUR ACCOUNTS. ONE ISLAND.</p>
+      <h1 id="headline">One small step.<br><span>Your island awaits.</span></h1>
+      <p class="lead" id="lead">Confirm your email to bring your saved accounts together, wherever you work.</p>
+      <div class="island" aria-hidden="true"><span class="orbit orbit-one"></span><span class="orbit orbit-two"></span><img src="logo.svg" alt="" width="80" height="80"><span class="satellite s-one">C</span><span class="satellite s-two">✳</span><span class="dot"></span></div>
+    </section>
+    <section class="card" aria-labelledby="title" data-state="ready">
+      <div class="card-top"><span class="step" id="step">ACCOUNT VERIFICATION</span><span class="secure"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m10 2 6 2.4v4.8c0 3.7-2.5 6.7-6 8.8-3.5-2.1-6-5.1-6-8.8V4.4L10 2Z"/><path d="m7 9 2 2 4-4"/></svg><span id="secure">Secure link</span></span></div>
+      <div class="status-icon" id="status-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><rect x="4" y="7" width="24" height="18" rx="4"/><path d="m5 9 11 9L27 9"/></svg></div>
+      <div aria-live="polite" aria-atomic="true"><h2 id="title">Make it yours.</h2><p class="description" id="description">You’re one click away from your MuIsland account. Confirm this email, then return to the app to sign in.</p></div>
+      <button class="primary" id="confirm" type="button" disabled><span id="button-label">Confirm my email</span><span id="button-arrow" aria-hidden="true">↗</span></button>
+      <div class="next-step" id="next-step" hidden><img src="logo.svg" alt="" width="32" height="32"><div><b id="next-title">Back to your island</b><p id="next-copy">Open MuIsland and choose Sign in.</p></div></div>
+      <p class="note" id="note">This confirms your MuIsland email. Your Claude and Codex sign-ins stay private.</p>
+      <div class="card-bottom"><span class="mini-dot"></span><span id="bottom-label">Made for your everyday workflow.</span></div>
+    </section>
+  </main>
+  <footer><span>© MuIsland</span><span id="footer-copy">Your next account is one click away.</span><a href="../" id="footer-link">Discover MuIsland <span aria-hidden="true">↗</span></a></footer>
+  <noscript><p class="no-script">Enable JavaScript to confirm your email. / فعّل JavaScript لتأكيد بريدك.</p></noscript>
+</body>
+</html>
