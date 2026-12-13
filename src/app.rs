@@ -1,5 +1,6 @@
 //! Window, state machine and account operations for the Windows island.
 //! Drawing lives in `ui`; this module owns behaviour and timing.
+mod member;
 use crate::{
     accounts::{self, Settings, SwitchTarget},
     anim::{approach, Spring},
@@ -65,6 +66,7 @@ pub enum View {
     Notice(String, String),
     CodexLaunch(String, String),
     CodexSetup,
+    LinkClaude(usize),
     Confirm(Op),
     SwitchConfirm(usize),
     Remove(usize, String),
@@ -119,6 +121,8 @@ pub enum Action {
     ShareSessions,
     SwitchTarget(usize, SwitchTarget),
     OpenCodexDesktop,
+    OpenClaude,
+    LinkCurrentClaude,
     ConfirmCodexSetup,
     ReopenCodex,
     RetryCodex,
@@ -151,6 +155,18 @@ pub enum Action {
     Cancel,
     NameField,
     NameSave,
+    Email,
+    Password,
+    ShowPassword,
+    SignIn,
+    Register,
+    UseLocalNames,
+    SignOut,
+    SyncNow,
+    SyncSignIns,
+    KeepCloud,
+    KeepDevice,
+    AdvancedTransfer,
 }
 pub enum Outcome {
     Done(Op, String),
@@ -169,6 +185,8 @@ pub struct SyncResult {
     samples: Vec<(usize, String, Result<Usage, usage::Failure>)>,
 }
 pub struct State {
+    pub member: member::Member,
+    pub advanced_transfer: bool,
     pub settings: Settings,
     pub saved: Vec<bool>,
     /// Claude accounts with a saved terminal (CLI) sign-in.
@@ -262,6 +280,15 @@ pub struct State {
     taskbar_created: u32,
 }
 impl State {
+    pub fn needs_claude_link(&self, i: usize) -> bool {
+        self.settings.provider == 0
+            && self.saved.get(i) == Some(&false)
+            && self
+                .settings
+                .accounts
+                .get(i)
+                .is_some_and(|a| !a.draft && !a.sync_id.is_empty())
+    }
     /// Another saved entry that holds the same signed-in account, if any.
     pub fn duplicate_of(&self, i: usize) -> Option<usize> {
         let id = self.identities.get(i)?.as_ref()?;
@@ -592,6 +619,7 @@ pub fn discard_drafts(s: &mut State) {
     s.focus = Action::None;
 }
 pub fn collapse(s: &mut State) {
+    member::clear_form(s);
     s.auto_due = None;
     s.open = false;
     discard_drafts(s);
@@ -613,6 +641,9 @@ pub fn drag_zone(s: &State, x: f32, y: f32) -> bool {
     y >= 0. && y < HEADER && lx >= 0. && lx < PW - 100.
 }
 pub fn navigate(s: &mut State, next: View, backwards: bool) {
+    if matches!(s.view, View::Section(5)) && next != s.view {
+        member::clear_form(s);
+    }
     if !matches!(next, View::AutoSwitch(_)) {
         s.auto_due = None;
     }
@@ -698,7 +729,7 @@ fn sync(s: &mut State) {
     let preview = s.preview;
     let (tx, rx) = mpsc::channel();
     s.sync = Some(rx);
-    std::thread::spawn(move || {
+    profiles::spawn_worker(move || {
         let current = if preview {
             Some("preview-1".into())
         } else if provider == 1 {
@@ -797,7 +828,7 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
     status(s, m, false);
     let lang = s.settings.language;
     let tr = move |en: &'static str| i18n::t(lang, en).to_string();
-    std::thread::spawn(move || {
+    profiles::spawn_worker(move || {
         let result = (|| -> Result<Outcome, String> {
             if let Some(expected) = expected_source.as_ref() {
                 let current = if provider == 1 {
@@ -1068,6 +1099,9 @@ pub fn auto_target(s: &State) -> Option<usize> {
         .map(|v| v.0)
 }
 pub fn evaluate_limits(s: &mut State) {
+    if s.member.opening() {
+        return;
+    }
     if (!s.settings.usage_alerts && !s.settings.auto_switch)
         || s.worker.is_some()
         || !matches!(s.view, View::Home)
@@ -1317,7 +1351,9 @@ fn select_provider(s: &mut State, provider: usize) {
     s.transition = 1.;
 }
 pub fn activate(s: &mut State, a: Action) {
-    if s.transfer_rx.is_some() {
+    if s.transfer_rx.is_some()
+        || s.member.opening() && !matches!(a, Action::QuitNow | Action::Header | Action::Toggle)
+    {
         return;
     }
     if !matches!(a, Action::Confirm) {
@@ -1325,6 +1361,18 @@ pub fn activate(s: &mut State, a: Action) {
     }
     s.dirty = true;
     match a {
+        Action::Email
+        | Action::Password
+        | Action::ShowPassword
+        | Action::SignIn
+        | Action::Register
+        | Action::UseLocalNames
+        | Action::SignOut
+        | Action::SyncNow
+        | Action::SyncSignIns
+        | Action::KeepCloud
+        | Action::KeepDevice => member::action(s, a),
+        Action::AdvancedTransfer => s.advanced_transfer = !s.advanced_transfer,
         Action::None => {}
         Action::ClaudeTab => select_provider(s, 0),
         Action::CodexTab => select_provider(s, 1),
@@ -1473,6 +1521,26 @@ pub fn activate(s: &mut State, a: Action) {
                 remove_account(s, i);
             }
         }
+        Action::Switch(i) | Action::Save(i) if s.needs_claude_link(i) => {
+            if s.worker.is_none() {
+                navigate(s, View::LinkClaude(i), false);
+                s.focus = Action::OpenClaude;
+            }
+        }
+        Action::OpenClaude | Action::LinkCurrentClaude => {
+            let View::LinkClaude(i) = s.view else { return };
+            if !s.needs_claude_link(i) || s.worker.is_some() {
+                return;
+            }
+            if a == Action::LinkCurrentClaude {
+                navigate(s, View::Home, true);
+                begin(s, Op::Save(i), false);
+            } else if s.preview || profiles::claude_launch_target().open().is_ok() {
+                collapse(s);
+            } else {
+                status(s, s.tr("Could not open Claude"), true);
+            }
+        }
         Action::Switch(i) => begin(
             s,
             Op::Switch(i),
@@ -1505,7 +1573,7 @@ pub fn activate(s: &mut State, a: Action) {
                         View::CodexLaunch(title, _) => title.clone(),
                         _ => String::new(),
                     };
-                    std::thread::spawn(move || {
+                    profiles::spawn_worker(move || {
                         let result = match profiles::reopen_codex(&target) {
                             Ok(()) => Outcome::Reopened,
                             Err(_) => Outcome::LaunchFailed(target, None, label),
@@ -1621,7 +1689,7 @@ pub fn activate(s: &mut State, a: Action) {
                 }
                 let (tx, rx) = mpsc::channel();
                 s.worker = Some(rx);
-                std::thread::spawn(move || {
+                profiles::spawn_worker(move || {
                     let result = codex::open_desktop()
                         .map(|_| Outcome::Reopened)
                         .map_err(|e| e.to_string());
@@ -1652,9 +1720,13 @@ pub fn activate(s: &mut State, a: Action) {
         }
         Action::Category(i) => {
             if i == 4 {
+                s.advanced_transfer = false;
                 s.backup = Some(crate::backup::summary());
             }
             navigate(s, View::Section(i), false);
+            if i == 5 && s.member.session.is_none() {
+                member::start_form(s);
+            }
         }
         Action::OpenBackups => match crate::backup::folder() {
             Ok(path) => {
@@ -1676,6 +1748,9 @@ pub fn activate(s: &mut State, a: Action) {
     }
 }
 fn open_transfer(s: &mut State, export: bool) {
+    if s.member.session.is_some() {
+        return;
+    }
     if s.worker.is_some() || s.picking || s.preview {
         let message = s.tr(if s.preview {
             "Account transfer is available outside preview mode"
@@ -1697,7 +1772,7 @@ fn open_transfer(s: &mut State, export: bool) {
     s.transfer_rx = Some(rx);
     let message = s.tr("Account transfer is open");
     status(s, message, false);
-    std::thread::spawn(move || {
+    profiles::spawn_worker(move || {
         let _ = tx.send(crate::transfer::show(export, owner, language));
     });
 }
@@ -1799,7 +1874,7 @@ fn watch_handoffs(s: &mut State) {
     let owner = s.hwnd as usize;
     for drive in crate::handoff::fixed_drives() {
         let tx = tx.clone();
-        std::thread::spawn(move || {
+        profiles::spawn_worker(move || {
             crate::handoff::watch(drive, tx, move || unsafe {
                 PostMessageW(owner as HWND, HANDOFF_FOUND, 0, 0);
             })
@@ -1847,7 +1922,7 @@ fn pick_folder(s: &mut State) {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    std::thread::spawn(move || {
+    profiles::spawn_worker(move || {
         use windows_sys::Win32::System::Com::{
             CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED,
         };
@@ -1926,10 +2001,15 @@ unsafe fn paste(hwnd: HWND, s: &mut State) {
             let count = slice.iter().position(|x| *x == 0).unwrap_or(max);
             let content = String::from_utf16_lossy(&slice[..count]);
             replace_selection(s);
-            for c in content.chars().filter(|c| !c.is_control()).take(32) {
+            let cloud = matches!(s.view, View::Section(5));
+            for c in content
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(if cloud { 256 } else { 32 })
+            {
                 let mut buf = [0; 2];
                 for u in c.encode_utf16(&mut buf) {
-                    if s.edit.len() < 64 {
+                    if s.edit.len() < if cloud { 256 } else { 64 } {
                         s.edit.insert(s.caret, *u);
                         s.caret += 1;
                     }
@@ -2115,9 +2195,12 @@ pub fn animate(s: &mut State, dt: f32, t: f32) -> bool {
 }
 /// One simulation + presentation step. Returns true while animating.
 unsafe fn frame(hwnd: HWND, s: &mut State) -> bool {
+    member::tick(s);
     if let Some(result) = s.transfer_rx.as_ref().and_then(|rx| match rx.try_recv() {
         Ok(result) => Some(result),
-        Err(mpsc::TryRecvError::Disconnected) => Some(Err("Account transfer stopped unexpectedly.".into())),
+        Err(mpsc::TryRecvError::Disconnected) => {
+            Some(Err("Account transfer stopped unexpectedly.".into()))
+        }
         Err(mpsc::TryRecvError::Empty) => None,
     }) {
         finish_transfer(s, result);
@@ -2746,7 +2829,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let action = hit(s, x, y);
             SetCursor(LoadCursorW(
                 null_mut(),
-                if action == Action::NameField {
+                if matches!(action, Action::NameField | Action::Email | Action::Password) {
                     IDC_IBEAM
                 } else if action != Action::None && action != Action::Header {
                     IDC_HAND
@@ -2829,6 +2912,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 if !drag && (x - dx).abs() < 8. && (y - dy).abs() < 8. && hit(s, x, y) == action {
                     activate(s, action);
+                    member::place_caret(s, action, x);
                 }
             }
             s.drag = false;
@@ -2866,6 +2950,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_CHAR => {
             if s.edit_focus {
+                s.dirty = true;
                 let c = wp as u16;
                 if c == 8 {
                     if s.selected {
@@ -2878,7 +2963,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             s.edit.remove(s.caret);
                         }
                     }
-                } else if c >= 32 && c != 127 && s.edit.len() < 64 {
+                } else if c >= 32
+                    && c != 127
+                    && (s.selected
+                        || s.edit.len()
+                            < if matches!(s.view, View::Section(5)) {
+                                256
+                            } else {
+                                64
+                            })
+                {
                     replace_selection(s);
                     s.edit.insert(s.caret, c);
                     s.caret += 1;
@@ -2895,6 +2989,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 unsafe fn key_down(hwnd: HWND, s: &mut State, key: u32) {
+    s.dirty = true;
     let control = GetKeyState(0x11) < 0;
     let scroll_index = match s.view {
         View::Preferences | View::Section(_) => Some(1),
@@ -2927,7 +3022,18 @@ unsafe fn key_down(hwnd: HWND, s: &mut State, key: u32) {
             collapse(s);
         }
     } else if s.edit_focus && key == 0x0D {
-        name_save(s)
+        if matches!(s.view, View::Section(5)) {
+            activate(
+                s,
+                if s.member.password {
+                    Action::SignIn
+                } else {
+                    Action::Password
+                },
+            );
+        } else {
+            name_save(s)
+        }
     } else if s.edit_focus && key == 0x24 {
         s.caret = 0;
         s.selected = false;
@@ -2936,18 +3042,29 @@ unsafe fn key_down(hwnd: HWND, s: &mut State, key: u32) {
         s.selected = false;
     } else if s.edit_focus && (key == 0x25 || key == 0x27) {
         // Logical caret movement; visual direction follows the reading order.
-        let forward = (key == 0x27) != s.rtl();
-        if forward {
+        let forward = (key == 0x27) != (s.rtl() && s.view != View::Section(5));
+        if s.selected {
+            s.caret = if forward { s.edit.len() } else { 0 };
+        } else if forward {
             s.caret = (s.caret + 1).min(s.edit.len());
+            if s.caret < s.edit.len() && (0xDC00..=0xDFFF).contains(&s.edit[s.caret]) {
+                s.caret += 1;
+            }
         } else {
             s.caret = s.caret.saturating_sub(1);
+            if s.caret > 0 && (0xDC00..=0xDFFF).contains(&s.edit[s.caret]) {
+                s.caret -= 1;
+            }
         }
         s.selected = false;
     } else if s.edit_focus && key == 0x2E {
         if s.selected {
             replace_selection(s)
         } else if s.caret < s.edit.len() {
-            s.edit.remove(s.caret);
+            let first = s.edit.remove(s.caret);
+            if (0xD800..=0xDBFF).contains(&first) && s.caret < s.edit.len() && (0xDC00..=0xDFFF).contains(&s.edit[s.caret]) {
+                s.edit.remove(s.caret);
+            }
         }
     } else if key == 0x09 {
         s.edit_focus = false;
@@ -2973,6 +3090,9 @@ unsafe fn key_down(hwnd: HWND, s: &mut State, key: u32) {
                 None => 0,
             }];
             s.mem.ensure_visible(s.focus);
+            if matches!(s.focus, Action::Email | Action::Password) {
+                activate(s, s.focus);
+            }
         }
     } else if (key == 0x0D || key == 0x20) && !s.edit_focus {
         let a = if s.focus == Action::None {
@@ -3003,6 +3123,7 @@ fn system_language() -> usize {
 }
 pub fn initial(preview: bool, anchor: f32, top: i32) -> State {
     let now = Instant::now();
+    let member = member::Member::load(preview);
     let mut settings = if preview {
         Settings::default()
     } else {
@@ -3045,6 +3166,8 @@ pub fn initial(preview: bool, anchor: f32, top: i32) -> State {
     };
     let saved_position = settings.position;
     let mut s = State {
+        member,
+        advanced_transfer: false,
         scale: settings.float_scale,
         settings,
         saved: Vec::new(),
@@ -3297,6 +3420,9 @@ pub fn export_previews(folder: &std::path::Path) -> std::io::Result<()> {
         ("accounts", 4, 0),
         ("accounts-arabic", 4, 1),
         ("preferences", 4, 0),
+        ("login", 4, 0),
+        ("login-arabic", 4, 1),
+        ("link-claude-arabic", 4, 1),
         ("preferences-themes", 0, 0),
         ("preferences-arabic", 4, 1),
         ("general-switching", 4, 0),
@@ -3340,6 +3466,15 @@ pub fn export_previews(folder: &std::path::Path) -> std::io::Result<()> {
         s.ring_weekly = Some(46.);
         s.mem.instant = true;
         match name {
+            "link-claude-arabic" => {
+                s.settings.accounts[1].sync_id = "preview".into();
+                s.saved[1] = false;
+                s.view = View::LinkClaude(1);
+            }
+            "login" | "login-arabic" => {
+                s.view = View::Section(5);
+                member::start_form(&mut s);
+            }
             "general-switching" | "general-switching-arabic" => {
                 s.view = View::Section(3);
             }
@@ -3553,6 +3688,116 @@ fn compose_side_by_side(island: &Surface, card: &Surface, card_right: bool) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn synced_claude_card_requires_explicit_local_link() {
+        for language in [0, 1] {
+            let mut s = sample();
+            s.settings.language = language;
+            s.settings.accounts[1].sync_id = "sample".into();
+            assert!(!s.needs_claude_link(1));
+            s.saved[1] = false;
+            for action in [Action::Switch(1), Action::Save(1)] {
+                activate(&mut s, action);
+                assert_eq!(s.view, View::LinkClaude(1));
+                open(&mut s);
+                for a in [
+                    Action::OpenClaude,
+                    Action::LinkCurrentClaude,
+                    Action::Cancel,
+                ] {
+                    let (x, y) = center_of(&s, a);
+                    assert_eq!(hit(&s, x, y), a);
+                }
+                activate(&mut s, Action::Cancel);
+                assert!(s.worker.is_none());
+            }
+            activate(&mut s, Action::Switch(1));
+            activate(&mut s, Action::OpenClaude);
+            assert!(!s.open && s.worker.is_none() && !s.saved[1]);
+            activate(&mut s, Action::Switch(1));
+            activate(&mut s, Action::LinkCurrentClaude);
+            assert_eq!(s.pending, Some(Op::Save(1)));
+            s.settings.provider = 1;
+            assert!(!s.needs_claude_link(1));
+        }
+    }
+    #[test]
+    fn login_controls_are_visible_and_password_never_enters_the_name_editor() {
+        for lang in [0, 1] {
+            let mut s = sample();
+            s.settings.language = lang;
+            activate(&mut s, Action::Category(5));
+            open(&mut s);
+            for a in [
+                Action::Email,
+                Action::Password,
+                Action::ShowPassword,
+                Action::SignIn,
+                Action::Register,
+                Action::UseLocalNames,
+            ] {
+                let (x, y) = center_of(&s, a);
+                assert_eq!(hit(&s, x, y), a);
+            }
+            s.edit = "demo@example.com".encode_utf16().collect();
+            activate(&mut s, Action::Password);
+            s.edit = "example-passphrase".encode_utf16().collect();
+            s.caret = 7;
+            activate(&mut s, Action::ShowPassword);
+            assert!(s.member.show_password);
+            assert_eq!(s.caret, 7);
+            assert_eq!(String::from_utf16_lossy(&s.edit), "example-passphrase");
+            activate(&mut s, Action::Email);
+            assert_eq!(String::from_utf16_lossy(&s.edit), "demo@example.com");
+            activate(&mut s, Action::SignIn);
+            assert!(!s.member.busy(), "preview never connects");
+            collapse(&mut s);
+            assert!(s.edit.is_empty() && s.member.other.is_empty() && !s.edit_focus);
+            assert!(!s.member.show_password);
+        }
+    }
+    #[test]
+    fn login_caret_moves_in_text_direction_and_keeps_unicode_intact() {
+        for language in [0, 1] {
+            let mut s = sample();
+            s.settings.language = language;
+            activate(&mut s, Action::Category(5));
+            s.edit = "a😀b".encode_utf16().collect();
+            s.caret = s.edit.len();
+            unsafe {
+                key_down(null_mut(), &mut s, 0x25);
+                assert_eq!(s.caret, 3);
+                key_down(null_mut(), &mut s, 0x25);
+                assert_eq!(s.caret, 1);
+                key_down(null_mut(), &mut s, 0x27);
+                assert_eq!(s.caret, 3);
+                key_down(null_mut(), &mut s, 0x24);
+                key_down(null_mut(), &mut s, 0x27);
+                key_down(null_mut(), &mut s, 0x2E);
+            }
+            assert_eq!(String::from_utf16(&s.edit).unwrap(), "ab");
+        }
+    }
+    #[test]
+    fn login_click_places_caret_in_scrolled_fields_in_both_languages() {
+        for language in [0, 1] {
+            let mut s = sample();
+            s.settings.language = language;
+            activate(&mut s, Action::Category(5));
+            open(&mut s);
+            s.edit = "long.email.address.for.testing.cursor.placement@example.com".encode_utf16().collect();
+            s.caret = s.edit.len();
+            render_main_surface(&mut s).unwrap();
+            let stops = &s.mem.field_carets.iter().find(|(a, _)| *a == Action::Email).unwrap().1;
+            let (position, x) = stops[stops.len() / 2];
+            assert!(position > 0 && position < s.edit.len());
+            member::place_caret(&mut s, Action::Email, x);
+            assert_eq!(s.caret, position);
+            s.edit.insert(s.caret, b'X' as u16);
+            assert_eq!(s.edit[position], b'X' as u16);
+            assert!(String::from_utf16(&s.edit).is_ok());
+        }
+    }
     #[test]
     fn account_transfer_pauses_mutations_and_usage_polling() {
         let mut s = initial(true, 0., 0);

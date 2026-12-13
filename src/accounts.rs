@@ -43,6 +43,7 @@ pub fn now() -> u64 {
 }
 #[derive(Clone)]
 pub struct Account {
+    pub sync_id: String,
     pub slot: usize,
     pub draft: bool,
     pub name: String,
@@ -50,6 +51,7 @@ pub struct Account {
 }
 #[derive(Clone)]
 pub struct Settings {
+    pub cloud_base: Value,
     pub accounts: Vec<Account>,
     pub other_accounts: Vec<Account>,
     pub provider: usize,
@@ -80,6 +82,12 @@ pub struct Settings {
     pub language_unset: bool,
     /// Island percentage: 0 session, 1 weekly, 2 highest.
     pub circle_metric: usize,
+    /// Copy saved provider sign-ins to the MuIsland cloud account.
+    pub cloud_sessions: bool,
+    /// Fingerprint and revision of the last uploaded sign-in document.
+    pub cloud_sessions_stamp: String,
+    pub cloud_sessions_rev: u64,
+    pub cloud_sessions_at: u64,
     pub tray: bool,
     pub hotkey: bool,
     pub show_island: bool,
@@ -89,8 +97,10 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            cloud_base: Value::Null,
             accounts: (0..2)
                 .map(|i| Account {
+                    sync_id: String::new(),
                     slot: i + 1,
                     draft: false,
                     name: format!("Account {}", i + 1),
@@ -120,6 +130,10 @@ impl Default for Settings {
             language: 0,
             language_unset: true,
             circle_metric: 0,
+            cloud_sessions: true,
+            cloud_sessions_stamp: String::new(),
+            cloud_sessions_rev: 0,
+            cloud_sessions_at: 0,
             tray: true,
             hotkey: true,
             show_island: true,
@@ -146,6 +160,7 @@ impl Settings {
     }
     fn from_value(v: &Value) -> Self {
         let mut result = Self::default();
+        result.cloud_base = v["cloud_base"].clone();
         if let Some(rows) = v["accounts"].as_array() {
             result.accounts.clear();
             for row in rows.iter().take(MAX_ACCOUNTS) {
@@ -162,6 +177,7 @@ impl Settings {
                     .and_then(|n| valid_name(n).ok())
                     .unwrap_or_else(|| format!("Account {}", result.accounts.len() + 1));
                 result.accounts.push(Account {
+                    sync_id: row["sync_id"].as_str().unwrap_or_default().into(),
                     slot,
                     draft: false,
                     name,
@@ -233,6 +249,14 @@ impl Settings {
             result.language_unset = false;
         }
         result.circle_metric = v["circle_metric"].as_u64().unwrap_or(0).min(2) as usize;
+        result.cloud_sessions = v["cloud_sessions"].as_bool().unwrap_or(true);
+        result.cloud_sessions_stamp = v["cloud_sessions_stamp"]
+            .as_str()
+            .filter(|s| s.len() <= 64 * 1024)
+            .unwrap_or_default()
+            .into();
+        result.cloud_sessions_rev = v["cloud_sessions_rev"].as_u64().unwrap_or(0);
+        result.cloud_sessions_at = v["cloud_sessions_at"].as_u64().unwrap_or(0);
         result.tray = v["tray"].as_bool().unwrap_or(true);
         result.hotkey = v["hotkey"].as_bool().unwrap_or(true);
         result.show_island = v["show_island"].as_bool().unwrap_or(true) || !result.tray;
@@ -270,6 +294,7 @@ impl Settings {
         let i = self.accounts.len();
         let slot = (1..=MAX_ACCOUNTS).find(|n| !self.accounts.iter().any(|a| a.slot == *n))?;
         self.accounts.push(Account {
+            sync_id: String::new(),
             slot,
             draft: true,
             name: format!("Account {}", i + 1),
@@ -279,14 +304,14 @@ impl Settings {
     }
     fn to_value(&self) -> Value {
         let rows = |list: &[Account]| -> Vec<Value> {
-            list.iter().filter(|a|!a.draft).map(|a|json!({"slot":a.slot,"name":a.name,"usage":a.usage.as_ref().map(Usage::to_cache)})).collect()
+            list.iter().filter(|a|!a.draft).map(|a|json!({"slot":a.slot,"name":a.name,"sync_id":a.sync_id,"usage":a.usage.as_ref().map(Usage::to_cache)})).collect()
         };
         let (claude, codex) = if self.provider == 0 {
             (&self.accounts, &self.other_accounts)
         } else {
             (&self.other_accounts, &self.accounts)
         };
-        json!({"version":4,"accounts":rows(claude),"codex_accounts":rows(codex),"provider":self.provider,"theme":self.theme,"protect_local":self.protect_local,"share_sessions":self.share_sessions,"reopen_codex":self.reopen_codex,"claude_switch_target":self.claude_switch_target.as_str(),"codex_switch_target":self.codex_switch_target.as_str(),"handoff_folder":self.handoff_folder,"menu_scale":self.menu_scale,"float_scale":self.float_scale,"bubble_scale":self.bubble_scale,"circle":self.circle,"reduced_motion":self.reduced_motion,"circle_numbers":self.circle_numbers,"usage_alerts":self.usage_alerts,"session_threshold":self.session_threshold,"weekly_threshold":self.weekly_threshold,"auto_switch":self.auto_switch,"pause_for_work":self.pause_for_work,"language":self.language,"circle_metric":self.circle_metric,"tray":self.tray,"hotkey":self.hotkey,"show_island":self.show_island,"position":self.position.map(|(x,y)|json!([x,y]))})
+        json!({"version":4,"accounts":rows(claude),"codex_accounts":rows(codex),"provider":self.provider,"theme":self.theme,"protect_local":self.protect_local,"share_sessions":self.share_sessions,"reopen_codex":self.reopen_codex,"claude_switch_target":self.claude_switch_target.as_str(),"codex_switch_target":self.codex_switch_target.as_str(),"handoff_folder":self.handoff_folder,"menu_scale":self.menu_scale,"float_scale":self.float_scale,"bubble_scale":self.bubble_scale,"circle":self.circle,"reduced_motion":self.reduced_motion,"circle_numbers":self.circle_numbers,"usage_alerts":self.usage_alerts,"session_threshold":self.session_threshold,"weekly_threshold":self.weekly_threshold,"auto_switch":self.auto_switch,"pause_for_work":self.pause_for_work,"language":self.language,"circle_metric":self.circle_metric,"cloud_sessions":self.cloud_sessions,"cloud_sessions_stamp":self.cloud_sessions_stamp,"cloud_sessions_rev":self.cloud_sessions_rev,"cloud_sessions_at":self.cloud_sessions_at,"tray":self.tray,"hotkey":self.hotkey,"show_island":self.show_island,"position":self.position.map(|(x,y)|json!([x,y]))})
     }
     pub fn select_provider(&mut self, provider: usize) {
         let provider = provider.min(1);
@@ -296,7 +321,9 @@ impl Settings {
         }
     }
     pub fn save(&self) -> io::Result<()> {
-        let data = serde_json::to_vec(&self.to_value()).map_err(io::Error::other)?;
+        let mut value = self.to_value();
+        value["cloud_base"] = self.cloud_base.clone();
+        let data = serde_json::to_vec(&value).map_err(io::Error::other)?;
         profiles::write_atomic(
             &profiles::base()?.join("muisland-settings.bin"),
             &profiles::dpapi(&data, true)?,

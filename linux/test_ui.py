@@ -55,6 +55,28 @@ class InterfaceTests(unittest.TestCase):
         self.assertTrue(self.js(f"Boolean(document.querySelector({json.dumps(selector)}))"))
         self.js(f"document.querySelector({json.dumps(selector)}).click(); true")
 
+    def test_member_form_edits_in_place_and_reveals_password_in_both_languages(self):
+        for language in ("en", "ar"):
+            self.shell.service.settings["language"] = language
+            self.shell.push()
+            self.click("[data-prefs]")
+            self.click('[data-section="5"]')
+            self.wait(lambda: self.js("Boolean(document.querySelector('#memberPassword'))"))
+            self.js("(()=>{const p=document.querySelector('#memberPassword'); p.focus(); p.value='invented-password'; p.dispatchEvent(new Event('input',{bubbles:true})); p.setSelectionRange(3,3); return true;})()")
+            self.click("[data-member-eye]")
+            self.assertEqual(self.js("document.querySelector('#memberPassword').type"), "text")
+            self.assertEqual(self.js("document.querySelector('#memberPassword').value"), "invented-password")
+            self.assertEqual(self.js("document.querySelector('#memberPassword').selectionStart"), 3)
+            self.assertIsNone(self.js("document.querySelector('#memberPassword').getAttribute('value')"))
+            self.assertNotIn("invented-password", json.dumps(self.shell.service.state()))
+            self.click("[data-prefs]")
+            self.click("[data-prefs]")
+            self.click('[data-section="5"]')
+            self.assertEqual(self.js("document.querySelector('#memberPassword').value"), "")
+            self.assertEqual(self.js("document.querySelector('#memberPassword').type"), "password")
+            self.screenshot("member-" + language)
+            self.click("[data-prefs]")
+
     def screenshot(self, name):
         destination = os.environ.get("MUISLAND_PARITY_SCREENSHOTS")
         if not destination:

@@ -1087,15 +1087,21 @@ impl<'a, A: Copy> Canvas<'a, A> {
     pub fn text(&self, s: &str, b: R, f: Font, c: Color, align: Align) {
         self.text_ex(s, b, f, c, align, false);
     }
+    pub fn text_ltr(&self, s: &str, b: R, f: Font, c: Color) {
+        self.text_direction(s, b, f, c, Align::Start, false, false);
+    }
     pub fn paragraph(&self, s: &str, b: R, f: Font, c: Color) -> f32 {
         self.text_ex(s, b, f, c, Align::Start, true)
     }
     fn text_ex(&self, s: &str, b: R, f: Font, c: Color, align: Align, wrap: bool) -> f32 {
+        self.text_direction(s, b, f, c, align, wrap, self.rtl)
+    }
+    fn text_direction(&self, s: &str, b: R, f: Font, c: Color, align: Align, wrap: bool, rtl: bool) -> f32 {
         if s.is_empty() {
             return 0.;
         }
         let m = self.map(b);
-        let Some(layout) = self.g.layout(s, f, m.w, m.h, align, wrap, self.rtl) else {
+        let Some(layout) = self.g.layout(s, f, m.w, m.h, align, wrap, rtl) else {
             return 0.;
         };
         let mut metrics = DWRITE_TEXT_METRICS::default();

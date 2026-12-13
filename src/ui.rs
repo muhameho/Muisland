@@ -20,6 +20,7 @@ const CARD_GAP: f32 = 10.;
 #[derive(Default)]
 pub struct Mem {
     pub hits: Vec<(R, Action)>,
+    pub field_carets: Vec<(Action, Vec<(usize, f32)>)>,
     sliders: Vec<(Action, R)>,
     anims: HashMap<(u8, Action), f32>,
     pub scroll: [f32; 2],
@@ -213,6 +214,7 @@ pub enum Icon {
     Island,
     Bell,
     Shield,
+    Eye,
 }
 /// Line icons on a 20-unit grid centred at (cx, cy).
 fn icon(c: &C, kind: Icon, cx: f32, cy: f32, size: f32, col: Color, spin: f32) {
@@ -220,6 +222,10 @@ fn icon(c: &C, kind: Icon, cx: f32, cy: f32, size: f32, col: Color, spin: f32) {
     let p = |x: f32, y: f32| (cx + x * k, cy + y * k);
     let w = 1.7 * k.max(0.8);
     match kind {
+        Icon::Eye => {
+            c.polyline(&[p(-8., 0.), p(-4., -4.), p(0., -5.), p(4., -4.), p(8., 0.), p(4., 4.), p(0., 5.), p(-4., 4.)], w, col, true);
+            c.ring(cx, cy, 2.2 * k, w, col);
+        }
         Icon::Gear => {
             for i in 0..8 {
                 let a = spin + i as f32 * TAU / 8.;
@@ -1230,6 +1236,31 @@ fn draw_view(c: &mut C, s: &State, m: &mut Mem, view: &View) {
                 None,
             );
         }
+        View::LinkClaude(i) => {
+            dialog(
+                c, s, m, Icon::Swap, s.theme().accent, s.tr("Sign in to Claude"),
+                s.tr("Open Claude Desktop and sign in to the account below. Then return to this card and choose Link current account. Check which account is open before linking."),
+                Some(*i),
+            );
+            button(
+                c,
+                s,
+                m,
+                r(PAD, CB - 106., PW - 2. * PAD, 46.),
+                Action::OpenClaude,
+                s.tr("Open Claude Desktop"),
+                Style::Primary,
+                None,
+            );
+            confirm_buttons(
+                c,
+                s,
+                m,
+                s.tr("Link current account"),
+                Action::LinkCurrentClaude,
+                false,
+            );
+        }
         View::CodexSetup => {
             dialog(c, s, m, Icon::Swap, s.theme().accent, s.tr("Separate Codex Desktop sign-in?"),
                 s.tr("Codex Desktop will quit from the tray and reopen with its own sign-in home. Terminal keeps its account. Running Desktop tasks may stop."), None);
@@ -1931,6 +1962,8 @@ fn account_card(c: &mut C, s: &State, m: &mut Mem, i: usize, b: R) {
     } else if let Some(j) = duplicate {
         s.tr("Same account as {name}")
             .replace("{name}", &s.settings.accounts[j].name)
+    } else if s.needs_claude_link(i) {
+        s.tr("Sign in on this device").into()
     } else if s.preview {
         if active {
             s.tr("Active · sample data").into()
@@ -1974,7 +2007,11 @@ fn account_card(c: &mut C, s: &State, m: &mut Mem, i: usize, b: R) {
         m,
         r(b.right() - 14. - 34. - 6. - 64., b.y + 16., 64., 32.),
         Action::Save(i),
-        s.tr("Save"),
+        s.tr(if s.needs_claude_link(i) {
+            "Link"
+        } else {
+            "Save"
+        }),
         if unsaved {
             Style::Primary
         } else {
@@ -2253,13 +2290,14 @@ fn settings_scroll(
     c.hit_clip = old_clip;
     c.pop_clip();
 }
-pub const CATEGORIES: usize = 5;
+pub const CATEGORIES: usize = 6;
 fn category_title(s: &State, i: u8) -> &'static str {
     s.tr(match i {
         0 => "Appearance & language",
         1 => "Floating island",
         2 => "Alerts & auto-switch",
         3 => "General",
+        5 => "MuIsland account",
         _ => "Backup & recovery",
     })
 }
@@ -2277,6 +2315,12 @@ fn category_summary(s: &State, i: u8) -> String {
     let st = &s.settings;
     let pct = |v: f32| format!("{}%", (v * 100.).round() as i32);
     match i {
+        5 => s
+            .member
+            .session
+            .as_ref()
+            .map(|m| m.email.clone())
+            .unwrap_or_else(|| s.tr("Sign in or create an account").into()),
         0 => format!(
             "{} · {}",
             theme_name(s, st.theme),
@@ -2364,13 +2408,21 @@ fn preferences(c: &mut C, s: &State, m: &mut Mem) {
     settings_scroll(c, s, m, s.tr("Settings"), |c, s, m, start, rows| {
         let t = s.theme();
         let mut y = start + 4.;
-        for i in 0..CATEGORIES as u8 {
+        for i in std::iter::once(5).chain(0..CATEGORIES as u8 - 1) {
             let a = Action::Category(i);
-            let b = r(PAD, y, PW - 2. * PAD, 54.);
+            let b = r(PAD, y, PW - 2. * PAD, 50.);
             let h = m.hover(s, a);
             let down = pressed(s, a);
             let b2 = if down { b.inset(0.8) } else { b };
-            c.fill(b2, 16., surface_hover(t, h));
+            c.fill(
+                b2,
+                16.,
+                if i == 5 {
+                    surface_hover(t, h).mix(t.accent, 0.09)
+                } else {
+                    surface_hover(t, h)
+                },
+            );
             c.stroke(b2, 16., 1., t.line.alpha(0.45 * (1. - h)));
             let ix = b.x + 31.;
             c.circle(ix, b.cy(), 17., t.accent.alpha(0.13 + 0.05 * h));
@@ -2379,6 +2431,7 @@ fn preferences(c: &mut C, s: &State, m: &mut Mem) {
                 1 => Icon::Island,
                 2 => Icon::Bell,
                 3 => Icon::Gear,
+                5 => Icon::Swap,
                 _ => Icon::Shield,
             };
             icon(c, ic, ix, b.cy(), 18., t.accent, 0.);
@@ -2386,14 +2439,14 @@ fn preferences(c: &mut C, s: &State, m: &mut Mem) {
             let tw = b.w - 60. - 40.;
             c.text(
                 category_title(s, i),
-                r(tx, b.y + 8., tw, 20.),
+                r(tx, b.y + 6., tw, 20.),
                 font(14., 650),
                 t.text,
                 Align::Start,
             );
             c.text(
                 &category_summary(s, i),
-                r(tx, b.y + 28., tw, 18.),
+                r(tx, b.y + 26., tw, 18.),
                 font(11.5, 450),
                 t.muted,
                 Align::Start,
@@ -2409,8 +2462,8 @@ fn preferences(c: &mut C, s: &State, m: &mut Mem) {
             );
             focus_ring(c, s, b, 16., a);
             c.hit(b, a);
-            rows.push((a, y - start, 54.));
-            y += 60.;
+            rows.push((a, y - start, b.h));
+            y += 55.;
         }
         y += 4.;
         button(
@@ -2424,7 +2477,7 @@ fn preferences(c: &mut C, s: &State, m: &mut Mem) {
             Some(Icon::Power),
         );
         rows.push((Action::Quit, y - start, 42.));
-        y + 52.
+        y + 50.
     });
 }
 pub fn settings_section(c: &mut C, s: &State, m: &mut Mem, i: u8) {
@@ -2436,6 +2489,7 @@ pub fn settings_section(c: &mut C, s: &State, m: &mut Mem, i: u8) {
             1 => island_page(c, s, m, y, rows, &row),
             2 => alerts_page(c, s, m, y, rows, &row),
             3 => general_page(c, s, m, y, rows, &row),
+            5 => member_page(c, s, m, y, rows, &row),
             _ => backup_page(c, s, m, y, rows, &row),
         }
     });
@@ -2756,23 +2810,305 @@ fn general_page(
     y += 54.;
     y + 12.
 }
+fn member_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, row: &RowFn) -> f32 {
+    use crate::cloud;
+    let t = s.theme();
+    let w = PW - 2. * PAD;
+    let member = &s.member;
+    let line = |c: &C, y, text, color| {
+        c.paragraph(
+            s.tr(text),
+            r(PAD + 3., y, w - 6., 68.),
+            font(12.5, 450),
+            color,
+        ) + 10.
+    };
+    if let Some(user) = &member.session {
+        let card = r(PAD, y, w, 74.);
+        c.fill(card, 16., t.surface);
+        avatar(c, s, &user.email, PAD + 37., card.cy(), 22.);
+        c.text(
+            &user.email,
+            r(PAD + 70., y + 12., w - 84., 26.),
+            font(14., 650),
+            t.text,
+            Align::Start,
+        );
+        let (a, b) = (&s.settings.accounts, &s.settings.other_accounts);
+        let (claude, codex) = if s.settings.provider == 0 {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        c.text(
+            &format!("Claude  {}     ·     Codex  {}", claude.len(), codex.len()),
+            r(PAD + 70., y + 39., w - 84., 20.),
+            font(12., 500),
+            t.muted,
+            Align::Start,
+        );
+        y += 90.;
+        y += line(c,y,"Names and appearance sync automatically. Choose Link on a Claude card or Save on a Codex card to connect the local account.",t.muted);
+        let h = toggle_row(
+            c,
+            s,
+            m,
+            y,
+            Action::SyncSignIns,
+            s.tr("Sync saved sign-ins between my PCs"),
+            Some(s.tr("Encrypted with your password before upload")),
+            s.settings.cloud_sessions,
+        );
+        row(Action::SyncSignIns, y, h, rows);
+        y += h + 10.;
+        if !s.network_allowed {
+            y += line(c, y, "Sign-in requires network access.", t.muted);
+        } else if !member.message.is_empty() {
+            y += line(
+                c,
+                y,
+                member.message,
+                if matches!(
+                    member.message,
+                    cloud::SYNCED | cloud::SIGNINS | cloud::BUSY
+                ) {
+                    t.accent
+                } else {
+                    t.danger
+                },
+            );
+        }
+        if !member.busy() {
+            let actions = if member.message == cloud::LINKED {
+                vec![
+                    (
+                        Action::KeepDevice,
+                        "Keep this device’s version",
+                        Style::Secondary,
+                    ),
+                    (Action::SyncNow, "Sync now", Style::Secondary),
+                ]
+            } else if member.message == cloud::CONFLICT {
+                vec![
+                    (Action::KeepCloud, "Keep cloud version", Style::Secondary),
+                    (
+                        Action::KeepDevice,
+                        "Keep this device’s version",
+                        Style::Secondary,
+                    ),
+                ]
+            } else {
+                vec![(Action::SyncNow, "Sync now", Style::Primary)]
+            };
+            for (a, label, style) in actions {
+                button(
+                    c,
+                    s,
+                    m,
+                    r(PAD, y, w, 42.),
+                    a,
+                    s.tr(label),
+                    style,
+                    Some(Icon::Swap),
+                );
+                row(a, y, 42., rows);
+                y += 50.;
+            }
+            y += 8.;
+            button(
+                c,
+                s,
+                m,
+                r(PAD, y, w, 42.),
+                Action::SignOut,
+                s.tr("Sign out of MuIsland"),
+                Style::Danger,
+                None,
+            );
+            row(Action::SignOut, y, 42., rows);
+            y += 52.;
+            y += line(
+                c,
+                y,
+                "Signing out restores the local list. Claude and Codex stay signed in.",
+                t.muted,
+            );
+        }
+        return y + 6.;
+    }
+    y += line(c,y,"Sync Claude and Codex account names and appearance, and optionally the saved sign-ins themselves, between your PCs.",t.muted);
+    let current = s.view == View::Section(5);
+    for (password, a, label, hint) in [
+        (false, Action::Email, "Email", "name@example.com"),
+        (true, Action::Password, "Password", "At least 8 characters"),
+    ] {
+        c.text(
+            s.tr(label),
+            r(PAD + 3., y, w, 18.),
+            font(12., 600),
+            t.text,
+            Align::Start,
+        );
+        y += 22.;
+        let b = r(PAD, y, w, 42.);
+        let focused = current && s.edit_focus && password == member.password;
+        c.fill(b, 12., surface_hover(t, m.hover(s, a)));
+        c.stroke(
+            b,
+            12.,
+            if focused { 1.5 } else { 1. },
+            if focused { t.accent } else { t.line },
+        );
+        let data = if current {
+            member.field(&s.edit, password)
+        } else {
+            &[]
+        };
+        let f = font(14., 500);
+        let inner = r(PAD + 13. + if password && s.rtl() { 38. } else { 0. }, y, w - 26. - if password { 38. } else { 0. }, 42.);
+        let mut visible = if password && !member.show_password {
+            "•".repeat(data.len())
+        } else {
+            String::from_utf16_lossy(data)
+        };
+        let mut caret = if focused { s.caret.min(data.len()) } else { data.len() };
+        let mut start = 0;
+        if visible.is_empty() {
+            c.text(s.tr(hint), inner, f, t.muted, Align::Start);
+        } else {
+            if focused && s.selected {
+                c.fill(inner.inset(4.), 5., t.accent.alpha(0.2));
+            }
+            while caret > 0
+                && c.measure(
+                    &String::from_utf16_lossy(
+                        &visible.encode_utf16().take(caret).collect::<Vec<_>>(),
+                    ),
+                    f,
+                ) > inner.w - 6.
+            {
+                let removed = visible.remove(0).len_utf16();
+                start += removed;
+                caret = caret.saturating_sub(removed);
+            }
+            c.text_ltr(&visible, inner, f, t.text);
+        }
+        if current && c.interactive {
+            let mapped = c.map(inner);
+            let stops = (start..=data.len()).filter(|i| *i == data.len() || !(0xDC00..=0xDFFF).contains(&data[*i]))
+                .map(|i| (i, mapped.x + c.g.caret_x(&visible, f, i - start, false)))
+                .filter(|(_, x)| *x <= mapped.x + mapped.w)
+                .collect();
+            m.field_carets.retain(|(action, _)| *action != a);
+            m.field_carets.push((a, stops));
+        }
+        if focused && !s.selected && (s.clock.elapsed().as_millis() / 530) % 2 == 0 {
+            let x = c.g.caret_x(&visible, f, caret, false).min(inner.w);
+            let x = if c.rtl { inner.x + inner.w - x - 1.5 } else { inner.x + x };
+            c.fill(r(x, y + 11., 1.5, 20.), 1., t.accent);
+        }
+        if !focused {
+            focus_ring(c, s, b, 12., a);
+        }
+        c.hit(b, a);
+        row(a, y, 42., rows);
+        if password {
+            let eye = r(if s.rtl() { PAD + 3. } else { PAD + w - 39. }, y + 3., 36., 36.);
+            icon_button(c, s, m, eye, Action::ShowPassword, Icon::Eye, 0., if member.show_password { 1. } else { 0. });
+            if !member.show_password {
+                c.line(eye.cx() - 7., eye.cy() - 7., eye.cx() + 7., eye.cy() + 7., 1.5, t.muted);
+            }
+            row(Action::ShowPassword, y, 42., rows);
+        }
+        y += 52.;
+    }
+    let h = toggle_row(
+        c,
+        s,
+        m,
+        y,
+        Action::UseLocalNames,
+        s.tr("Start with my saved accounts and appearance"),
+        None,
+        member.seed,
+    );
+    row(Action::UseLocalNames, y, h, rows);
+    y += h + 12.;
+    if !member.message.is_empty() {
+        y += line(
+            c,
+            y,
+            member.message,
+            if matches!(member.message, cloud::BUSY | cloud::VERIFY) {
+                t.accent
+            } else {
+                t.danger
+            },
+        );
+    }
+    if !member.busy() {
+        let half = (w - 10.) / 2.;
+        for (x, a, label, style) in [
+            (PAD, Action::SignIn, "Sign in", Style::Primary),
+            (
+                PAD + half + 10.,
+                Action::Register,
+                "Create account",
+                Style::Secondary,
+            ),
+        ] {
+            button(c, s, m, r(x, y, half, 42.), a, s.tr(label), style, None);
+            row(a, y, 40., rows);
+        }
+        y += 53.;
+    }
+    y + line(c,y,"Stay signed in on this PC until you sign out. Keep your password safe. It unlocks your encrypted list.",t.muted)
+}
 fn backup_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, row: &RowFn) -> f32 {
     let t = s.theme();
-    y = section(c, s, y, s.tr("ACCOUNT TRANSFER"));
-    for (action, label) in [
-        (Action::ExportAccounts, s.tr("Export accounts")),
-        (Action::ImportAccounts, s.tr("Import accounts")),
-    ] {
-        button(c, s, m, r(PAD, y, PW - 2. * PAD, 42.), action, label, Style::Secondary, None);
-        row(action, y, 42., rows);
-        y += 50.;
+    if s.member.session.is_none() {
+        button(
+            c,
+            s,
+            m,
+            r(PAD, y, PW - 2. * PAD, 42.),
+            Action::AdvancedTransfer,
+            s.tr(if s.advanced_transfer {
+                "Hide manual transfer"
+            } else {
+                "Advanced · Manual transfer"
+            }),
+            Style::Secondary,
+            Some(Icon::Folder),
+        );
+        row(Action::AdvancedTransfer, y, 42., rows);
+        y += 54.;
+        if s.advanced_transfer {
+            for (action, label) in [
+                (Action::ExportAccounts, s.tr("Export accounts")),
+                (Action::ImportAccounts, s.tr("Import accounts")),
+            ] {
+                button(
+                    c,
+                    s,
+                    m,
+                    r(PAD, y, PW - 2. * PAD, 42.),
+                    action,
+                    label,
+                    Style::Secondary,
+                    None,
+                );
+                row(action, y, 42., rows);
+                y += 50.;
+            }
+            y += c.paragraph(
+                s.tr("Choose which accounts to export. Import keeps your existing accounts."),
+                r(PAD + 2., y, PW - 2. * PAD - 4., 60.),
+                font(11.5, 400),
+                t.muted,
+            ) + 18.;
+        }
     }
-    y += c.paragraph(
-        s.tr("Choose which accounts to export. Import keeps your existing accounts."),
-        r(PAD + 2., y, PW - 2. * PAD - 4., 60.),
-        font(11.5, 400),
-        t.muted,
-    ) + 18.;
     if s.settings.provider == 0 {
         y = section(c, s, y, s.tr("SESSIONS"));
         let h = toggle_row(

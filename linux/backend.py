@@ -8,6 +8,7 @@ except ImportError:
     tomllib = None
 from pathlib import Path, PurePosixPath
 import codex_desktop
+import cloud_sync
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives import padding
@@ -1345,6 +1346,7 @@ class Service:
             "claude": [],
             "codex": [],
         }
+        cloud_defaults = copy.deepcopy(self.settings)
         if not preview and self.vault.exists("settings.bin"):
             stored = self.vault.read_json("settings.bin")
             self.settings.update(stored)
@@ -1396,6 +1398,8 @@ class Service:
                     }
                     for i, name in enumerate(("Personal", "Work"))
                 ]
+
+        self.cloud = cloud_sync.Cloud(self, cloud_defaults)
 
     def persist(self):
         if not self.preview:
@@ -1624,8 +1628,9 @@ class Service:
                 "settings": {
                     k: v
                     for k, v in self.settings.items()
-                    if k not in ("claude", "codex")
+                    if k not in ("claude", "codex") and not k.startswith("cloud_")
                 },
+                "member": self.cloud.public() if hasattr(self, "cloud") else {},
                 "busy": self.busy,
                 "cli_sessions": (
                     len(cli_sessions())
@@ -1664,6 +1669,7 @@ class Service:
     def poll(self):
         if self.preview or self.busy:
             return
+        self.cloud.tick()
         self.refresh_local_usage(self.current("claude"))
         if not self.network:
             return
@@ -1887,6 +1893,8 @@ class Service:
 
     def handle(self, action, data=None):
         data = data or {}
+        if action.startswith("member_"):
+            return self.cloud.action(action, data)
         if action == "open_codex_desktop":
             with self.lock:
                 if self.busy:

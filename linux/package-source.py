@@ -13,6 +13,8 @@ files = {
     "app.py": "linux/app.py",
     "backend.py": "linux/backend.py",
     "codex_desktop.py": "linux/codex_desktop.py",
+    "cloud_portable.py": "linux/cloud_portable.py",
+    "cloud_sync.py": "linux/cloud_sync.py",
     "island.html": "linux/island.html",
     "install.sh": "linux/install.sh",
     "dependencies.sh": "linux/dependencies.sh",

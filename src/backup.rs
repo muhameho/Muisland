@@ -86,7 +86,7 @@ fn ordinary(path: &Path) -> io::Result<fs::Metadata> {
 
 /// AES-256-GCM through Windows CNG. Chunk `i` uses nonce `0u32 || i as u64`;
 /// keys are random per backup, so nonces never repeat under one key.
-struct Gcm {
+pub(crate) struct Gcm {
     alg: *mut core::ffi::c_void,
     key: *mut core::ffi::c_void,
 }
@@ -99,7 +99,7 @@ fn cng(status: i32, what: &str) -> io::Result<()> {
     }
 }
 impl Gcm {
-    fn new(secret: &[u8; 32]) -> io::Result<Self> {
+    pub(crate) fn new(secret: &[u8; 32]) -> io::Result<Self> {
         use windows_sys::Win32::Security::Cryptography::*;
         let mut gcm = Gcm {
             alg: std::ptr::null_mut(),
@@ -107,7 +107,12 @@ impl Gcm {
         };
         unsafe {
             cng(
-                BCryptOpenAlgorithmProvider(&mut gcm.alg, BCRYPT_AES_ALGORITHM, std::ptr::null(), 0),
+                BCryptOpenAlgorithmProvider(
+                    &mut gcm.alg,
+                    BCRYPT_AES_ALGORITHM,
+                    std::ptr::null(),
+                    0,
+                ),
                 "Opening AES",
             )?;
             let mode: Vec<u16> = "ChainingModeGCM\0".encode_utf16().collect();
@@ -141,9 +146,23 @@ impl Gcm {
         nonce[4..].copy_from_slice(&index.to_le_bytes());
         nonce
     }
-    fn run(&self, index: u64, input: &[u8], tag: &mut [u8; TAG], seal: bool) -> io::Result<Vec<u8>> {
+    fn run(
+        &self,
+        index: u64,
+        input: &[u8],
+        tag: &mut [u8; TAG],
+        seal: bool,
+    ) -> io::Result<Vec<u8>> {
+        self.run_nonce(Self::nonce(index), input, tag, seal)
+    }
+    pub(crate) fn run_nonce(
+        &self,
+        mut nonce: [u8; 12],
+        input: &[u8],
+        tag: &mut [u8; TAG],
+        seal: bool,
+    ) -> io::Result<Vec<u8>> {
         use windows_sys::Win32::Security::Cryptography::*;
-        let mut nonce = Self::nonce(index);
         let mut info: BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO = unsafe { std::mem::zeroed() };
         info.cbSize = std::mem::size_of::<BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO>() as u32;
         info.dwInfoVersion = 1;
@@ -222,7 +241,7 @@ impl Drop for Gcm {
         }
     }
 }
-fn random_key() -> io::Result<[u8; 32]> {
+pub(crate) fn random_key() -> io::Result<[u8; 32]> {
     use windows_sys::Win32::Security::Cryptography::*;
     let mut key = [0u8; 32];
     cng(

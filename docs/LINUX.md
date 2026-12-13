@@ -2,6 +2,16 @@
 
 Muisland runs as a desktop application on Linux, with the same Claude/Codex profiles, usage polling, confirmations, themes, and independent size controls. Windows keeps its native Win32 renderer.
 
+## MuIsland account and cross-platform sync
+
+Open **Settings → MuIsland account** to create an account (email verification and an 8-character minimum password) or sign in to the same account used on another PC. **Start with my saved accounts and appearance** is on by default: it copies local sign-ins into the user's separate encrypted profile and retains the original local list. Signing out restores that local list without signing out of Claude or Codex.
+
+The updated clients support Windows ↔ Linux and Linux ↔ Linux, including Ubuntu and the distributions supported below. **Sync saved sign-ins between my PCs** controls provider credentials separately from names and appearance. Use **Sync now** before moving between devices. Conflicting list edits require an explicit choice; a remote deletion cannot silently remove a linked local account.
+
+Claude's cookies and Safe Storage cache are converted from the shared Windows-compatible wire format to the receiving Linux keyring. Install and open Claude Desktop once so its own Safe Storage secret exists, and unlock the Secret Service keyring. If that key is unavailable, the cloud copy is retained and the card reports what is needed; Codex restoration can still complete. Codex file authentication and saved Claude Code OAuth keys are portable without a new provider login while the sessions remain valid. Chats, projects and running tasks are outside this sync.
+
+The remembered MuIsland session is encrypted in the local vault's `member.bin`; per-user profiles live below `users/muisland-3ddb8/`. Firebase receives encrypted account documents, never the plaintext saved provider sign-ins. Unsupported/app-bound formats and expired or revoked credentials still require local recovery or a fresh provider login. Tests cover real GTK/WebKit forms, a disposable Secret Service keyring and encrypted fixtures exchanged by the actual Rust and Python clients. Real provider sessions on two physical PCs have not been verified.
+
 Version **0.8.1** brings the Windows 0.8 switching controls to the shared Linux runtime. This applies to the Ubuntu/Debian package, compiled archives, and `linux-any` on the other supported distributions. Close an older running Muisland instance before launching the update; opening its launcher again otherwise restores the existing process.
 
 ![Linux 0.8.1 General settings, with separate Terminal/Desktop/Both choices](images/linux-general.png)

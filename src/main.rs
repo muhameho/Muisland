@@ -10,6 +10,8 @@ mod backup;
 #[cfg(windows)]
 mod cli;
 #[cfg(windows)]
+mod cloud;
+#[cfg(windows)]
 mod codex;
 #[cfg(windows)]
 mod codex_desktop;
@@ -46,10 +48,16 @@ backend=types.ModuleType('backend')
 sys.modules['backend']=backend
 desktop=types.ModuleType('codex_desktop')
 sys.modules['codex_desktop']=desktop
+portable=types.ModuleType('cloud_portable')
+sys.modules['cloud_portable']=portable
+cloud=types.ModuleType('cloud_sync')
+sys.modules['cloud_sync']=cloud
 MUISLAND_HTML=p['html']
 MUISLAND_VERSION=p['version']
 try:
     exec(p['codex_desktop'],desktop.__dict__)
+    exec(p['cloud_portable'],portable.__dict__)
+    exec(p['cloud_sync'],cloud.__dict__)
     exec(p['backend'],backend.__dict__)
     exec(p['app'])
 except ImportError:
@@ -73,7 +81,7 @@ except ImportError:
             std::process::exit(1)
         }
     };
-    let payload = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"backend":include_str!("../linux/backend.py"),"codex_desktop":include_str!("../linux/codex_desktop.py"),"html":include_str!("../linux/island.html"),"app":include_str!("../linux/app.py")});
+    let payload = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"backend":include_str!("../linux/backend.py"),"codex_desktop":include_str!("../linux/codex_desktop.py"),"cloud_portable":include_str!("../linux/cloud_portable.py"),"cloud_sync":include_str!("../linux/cloud_sync.py"),"html":include_str!("../linux/island.html"),"app":include_str!("../linux/app.py")});
     let result = serde_json::to_writer(child.stdin.take().unwrap(), &payload);
     if result.is_err() {
         let _ = child.kill();
@@ -92,6 +100,9 @@ fn main() {
 #[cfg(windows)]
 fn main() {
     if std::env::args().any(|a| a == "--open-codex-desktop") {
+        if let Ok(session) = cloud::Session::restore() {
+            profiles::select_workspace(Some(session.path));
+        }
         if let Err(e) = codex::open_desktop() {
             eprintln!("Could not open Codex Desktop: {e}");
             std::process::exit(1);
