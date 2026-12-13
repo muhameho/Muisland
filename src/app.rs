@@ -185,6 +185,7 @@ pub enum Outcome {
 pub struct SyncResult {
     generation: u64,
     active: Option<usize>,
+    complete: bool,
     samples: Vec<(usize, String, Result<Usage, usage::Failure>)>,
 }
 pub struct State {
@@ -321,9 +322,17 @@ impl State {
         }
     }
     pub fn active_usage(&self) -> Option<&Usage> {
+        if self.active_usage_stale() { return None; }
         self.active
             .and_then(|i| self.settings.accounts.get(i))
             .and_then(|a| a.usage.as_ref())
+    }
+    pub fn active_usage_stale(&self) -> bool {
+        let Some(i) = self.active else { return false };
+        let Some(u) = self.settings.accounts.get(i).and_then(|a| a.usage.as_ref()) else { return false };
+        self.usage_errors.get(i).is_some_and(|e| !e.is_empty())
+            || accounts::now().saturating_sub(u.updated) > 300
+            || [&u.session, &u.weekly].into_iter().flatten().any(|w| w.resets.is_some_and(|r| r <= accounts::now()))
     }
     /// Percentage shown on the floating island for the chosen metric.
     pub fn metric(&self) -> Option<f64> {
@@ -746,9 +755,13 @@ fn sync(s: &mut State) {
                 .iter()
                 .position(|(identity, _)| identity.as_ref() == Some(id))
         });
-        let mut samples = Vec::new();
+        // Identity is local and fast; never wait for remote quota requests to
+        // update the floating island's selected account.
+        let _ = tx.send(SyncResult { generation, active, complete: false, samples: Vec::new() });
         if network_allowed && !preview {
             let active_slot = active.and_then(|i| slots.get(i).map(|(_, slot)| *slot));
+            let mut slots = slots;
+            slots.sort_by_key(|(_, slot)| Some(*slot) != active_slot);
             for (id, slot) in slots {
                 let Some(id) = id else { continue };
                 if polls
@@ -757,7 +770,7 @@ fn sync(s: &mut State) {
                     .unwrap_or_default()
                     .due(now, active_slot == Some(slot))
                 {
-                    samples.push((
+                    let sample = (
                         slot,
                         id,
                         (if provider == 1 {
@@ -766,14 +779,16 @@ fn sync(s: &mut State) {
                             usage::fetch(slot)
                         })
                         .map_err(usage::Failure::from),
-                    ));
+                    );
+                    if tx.send(SyncResult { generation, active, complete: false, samples: vec![sample] }).is_err() { return; }
                 }
             }
         }
         let _ = tx.send(SyncResult {
             generation,
             active,
-            samples,
+            complete: true,
+            samples: Vec::new(),
         });
     });
 }
@@ -2366,8 +2381,12 @@ unsafe fn frame(hwnd: HWND, s: &mut State) -> bool {
     if before_position != (s.anchor, s.top) {
         s.dirty = true;
     }
-    if let Some(result) = s.sync.as_ref().and_then(|r| r.try_recv().ok()) {
+    let sync_result = s.sync.as_ref().map(|r| r.try_recv());
+    if matches!(sync_result, Some(Err(mpsc::TryRecvError::Disconnected))) {
         s.sync = None;
+    }
+    if let Some(Ok(result)) = sync_result {
+        if result.complete { s.sync = None; }
         if result.generation == s.generation {
             s.active = result.active;
         }
@@ -3753,6 +3772,35 @@ fn compose_side_by_side(island: &Surface, card: &Surface, card_right: bool) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identity_sync_arrives_before_usage_completion() {
+        let mut s = initial(true, 0., 0);
+        sync(&mut s);
+        let receiver = s.sync.take().unwrap();
+        let identity = receiver.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert!(!identity.complete);
+        assert!(identity.samples.is_empty());
+        assert_eq!(identity.active, Some(0));
+        assert!(receiver.recv_timeout(std::time::Duration::from_secs(2)).unwrap().complete);
+    }
+    #[test]
+    fn floating_usage_rejects_stale_errors_and_expired_windows() {
+        let mut s = initial(true, 0., 0);
+        s.active = Some(0);
+        let usage = s.settings.accounts[0].usage.as_mut().unwrap();
+        usage.updated = accounts::now();
+        for w in [&mut usage.session, &mut usage.weekly].into_iter().flatten() { w.resets = Some(accounts::now() + 600); }
+        assert!(s.active_usage().is_some());
+        s.usage_errors[0] = "expired".into();
+        assert!(s.active_usage().is_none());
+        s.usage_errors[0].clear();
+        s.settings.accounts[0].usage.as_mut().unwrap().updated = accounts::now() - 301;
+        assert!(s.active_usage().is_none());
+        let u = s.settings.accounts[0].usage.as_mut().unwrap();
+        u.updated = accounts::now();
+        u.session.as_mut().unwrap().resets = Some(accounts::now() - 1);
+        assert!(s.active_usage().is_none());
+    }
     #[test]
     fn synced_claude_card_requires_explicit_local_link() {
         for language in [0, 1] {

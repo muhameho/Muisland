@@ -121,7 +121,7 @@ impl Usage {
         json!({"session":self.session.as_ref().map(Window::cache),"weekly":self.weekly.as_ref().map(Window::cache),"updated":self.updated,"plan":self.plan})
     }
 }
-fn parse_time(s: &str) -> Option<u64> {
+pub(crate) fn parse_time(s: &str) -> Option<u64> {
     let year = s.get(0..4)?.parse().ok()?;
     let month = s.get(5..7)?.parse().ok()?;
     let day = s.get(8..10)?.parse().ok()?;
