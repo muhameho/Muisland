@@ -2,9 +2,11 @@
 //! This is an unofficial compatibility layer; Claude can change its storage format.
 use serde_json::{Map, Value};
 use std::{
+    collections::BTreeMap,
     env, fs, io,
     path::{Path, PathBuf},
     process::Command,
+    time::UNIX_EPOCH,
 };
 
 #[repr(C)]
@@ -82,7 +84,28 @@ pub fn dpapi(bytes: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
     }
     Ok(result)
 }
+// A background usage read may outlive sign-out. Keep the selected profile
+// attached to the worker that started it, including when switching users.
+thread_local! {
+    static WORKSPACE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+pub fn select_workspace(path: Option<PathBuf>) {
+    WORKSPACE.set(path);
+}
+pub fn spawn_worker(f: impl FnOnce() + Send + 'static) {
+    let workspace = WORKSPACE.with_borrow(Clone::clone);
+    std::thread::spawn(move || {
+        select_workspace(workspace);
+        f();
+    });
+}
 pub fn base() -> io::Result<PathBuf> {
+    if let Some(root) = WORKSPACE.with_borrow(Clone::clone) {
+        return Ok(root);
+    }
+    guest_base()
+}
+pub fn guest_base() -> io::Result<PathBuf> {
     Ok(PathBuf::from(
         env::var_os("LOCALAPPDATA").ok_or_else(|| io::Error::other("LOCALAPPDATA missing"))?,
     )
@@ -468,7 +491,7 @@ fn codex_instances() -> io::Result<Vec<(u32, u64)>> {
 }
 fn record_codex_isolation() -> io::Result<()> {
     write_atomic(
-        &base()?.join("codex-desktop-instance.json"),
+        &guest_base()?.join("codex-desktop-instance.json"),
         &serde_json::to_vec(&codex_instances()?).map_err(io::Error::other)?,
     )
 }
@@ -477,7 +500,7 @@ pub fn codex_isolated_or_closed() -> io::Result<bool> {
     if current.is_empty() {
         return Ok(true);
     }
-    let known: Vec<(u32, u64)> = fs::read(base()?.join("codex-desktop-instance.json"))
+    let known: Vec<(u32, u64)> = fs::read(guest_base()?.join("codex-desktop-instance.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
@@ -530,6 +553,17 @@ fn close_desktop(codex: bool) -> io::Result<()> {
     if !crate::desktop_tray::request_quit(&ids) {
         unsafe {
             EnumWindows(Some(close_window), (&ids as *const Vec<u32>) as LPARAM);
+        }
+        // Some Desktop versions create their tray icon only when the main
+        // window closes. Request Quit again after that transition rather than
+        // merely waiting for an app which has just minimized to the tray.
+        std::thread::sleep(Duration::from_millis(350));
+        let remaining = desktop_processes(codex)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        if !remaining.is_empty() {
+            crate::desktop_tray::request_quit(&remaining);
         }
     }
     let wait = |limit: Duration| -> io::Result<bool> {
@@ -786,6 +820,151 @@ pub fn saved(index: usize) -> bool {
     account_dir(index)
         .map(|p| p.join("auth.json").is_file())
         .unwrap_or(false)
+}
+
+// Only files that carry a saved sign-in may leave this computer, and only as
+// DPAPI-free bytes sealed with the MuIsland vault key by the caller.
+const CLOUD_FILES: &[&str] = &[
+    "auth.json",
+    "cli.bin",
+    "Local State",
+    "Cookies",
+    "Cookies-wal",
+    "Cookies-shm",
+    "Cookies-journal",
+];
+const CLOUD_DIRS: &[&str] = &["Network", "Local Storage", "Session Storage"];
+const CLOUD_LIMIT: u64 = 3 * 1024 * 1024;
+
+fn cloud_path(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let ordinary = |p: &str| {
+        let upper = p.to_ascii_uppercase();
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && !p.contains(['\\', ':'])
+            && !p.ends_with('.')
+            && !p.ends_with(' ')
+            && !p.chars().any(char::is_control)
+            && !matches!(
+                upper.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5"
+                    | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4"
+                    | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+            )
+    };
+    if !parts.iter().all(|p| ordinary(p)) {
+        return false;
+    }
+    if parts.len() == 1 {
+        CLOUD_FILES.contains(&parts[0])
+    } else {
+        CLOUD_DIRS.contains(&parts[0])
+    }
+}
+
+fn cloud_walk(
+    root: &Path,
+    rel: &str,
+    mut files: Option<&mut BTreeMap<String, Vec<u8>>>,
+    mut stamp: Option<&mut String>,
+    total: &mut u64,
+) -> io::Result<()> {
+    let path = root.join(rel);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::other("Refusing symlink in session data"));
+    }
+    if meta.is_dir() {
+        for item in fs::read_dir(&path)? {
+            let name = item?.file_name().to_string_lossy().into_owned();
+            cloud_walk(root, &format!("{rel}/{name}"), files.as_deref_mut(), stamp.as_deref_mut(), total)?;
+        }
+    } else if meta.is_file() {
+        *total += meta.len();
+        if *total > CLOUD_LIMIT {
+            return Err(io::Error::other("Saved sign-ins are too large to sync"));
+        }
+        if let Some(stamp) = stamp {
+            let changed = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|t| t.as_nanos())
+                .unwrap_or(0);
+            stamp.push_str(&format!("{rel}:{}:{changed};", meta.len()));
+        }
+        if let Some(files) = files {
+            files.insert(rel.into(), dpapi(&fs::read(&path)?, false)?);
+        }
+    }
+    Ok(())
+}
+
+fn cloud_roots() -> impl Iterator<Item = &'static str> {
+    CLOUD_FILES.iter().chain(CLOUD_DIRS.iter()).copied()
+}
+
+/// Plaintext copies of one saved Claude sign-in, keyed by relative path.
+pub fn cloud_export(slot: usize) -> io::Result<BTreeMap<String, Vec<u8>>> {
+    if !(1..=crate::accounts::MAX_ACCOUNTS).contains(&slot) {
+        return Err(io::Error::other("Invalid account slot"));
+    }
+    let root = account_dir(slot)?;
+    let mut files = BTreeMap::new();
+    let mut total = 0;
+    for item in cloud_roots() {
+        cloud_walk(&root, item, Some(&mut files), None, &mut total)?;
+    }
+    Ok(files)
+}
+
+/// A cheap fingerprint of the saved sign-in files, used to skip re-uploading
+/// unchanged snapshots on every sync.
+pub fn cloud_stamp(slot: usize) -> io::Result<String> {
+    let root = account_dir(slot)?;
+    let mut stamp = String::new();
+    let mut total = 0;
+    for item in cloud_roots() {
+        cloud_walk(&root, item, None, Some(&mut stamp), &mut total)?;
+    }
+    Ok(stamp)
+}
+
+/// Installs DPAPI-free sign-in files into a free slot, archiving any previous
+/// snapshot exactly like a local capture.
+pub fn cloud_install(slot: usize, files: &BTreeMap<String, Vec<u8>>) -> io::Result<()> {
+    if !(1..=crate::accounts::MAX_ACCOUNTS).contains(&slot) {
+        return Err(io::Error::other("Invalid account slot"));
+    }
+    if !files.contains_key("auth.json") {
+        return Err(io::Error::other("Saved sign-in has no identity"));
+    }
+    let mut total = 0;
+    for (rel, bytes) in files {
+        if !cloud_path(rel) {
+            return Err(io::Error::other("Invalid saved sign-in path"));
+        }
+        total += bytes.len() as u64;
+        if total > CLOUD_LIMIT {
+            return Err(io::Error::other("Saved sign-ins are too large to sync"));
+        }
+    }
+    let dest = account_dir(slot)?;
+    let stage = dest.with_extension("cloud");
+    if stage.exists() {
+        fs::remove_dir_all(&stage)?;
+    }
+    fs::create_dir_all(&stage)?;
+    for (rel, bytes) in files {
+        write_atomic(&stage.join(rel.as_str()), &dpapi(bytes, true)?)?;
+    }
+    install_snapshot(&stage, &dest, &base()?.join("saved-versions"), slot)
 }
 pub fn capture(index: usize, expected_identity: &str) -> io::Result<()> {
     if !(1..=crate::accounts::MAX_ACCOUNTS).contains(&index) {

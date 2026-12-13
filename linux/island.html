@@ -19,6 +19,13 @@
       The look mirrors the Windows renderer (src/ui.rs, src/theme.rs).
     -->
     <style>
+      .member-field { display:flex; align-items:center; gap:8px; margin:8px 0 16px; padding:0 10px; border:1px solid var(--line); border-radius:12px; background:var(--surface); }
+      .member-field:focus-within { border-color:var(--accent); }
+      .member-field input { flex:1; min-width:0; width:100%; height:42px; border:0; outline:0; background:transparent; color:var(--text); font:inherit; direction:ltr; text-align:left; }
+      .member-field button { flex-shrink:0; }
+      .member-actions { display:flex; gap:10px; margin:14px 0; }
+      .member-actions .btn { flex:1; }
+      .member-choice { display:flex; gap:10px; align-items:center; margin:14px 0; font-size:12px; color:var(--muted); }
       :root {
         --font: Inter, "Segoe UI Variable Text", "Segoe UI", "Noto Sans", "Noto Sans Arabic", "DejaVu Sans", "Liberation Sans", system-ui, sans-serif;
         --spring: cubic-bezier(0.34, 1.45, 0.5, 1);
@@ -1669,6 +1676,23 @@
       };
 
       // ---------------------------------------------------------------- state
+      Object.assign(AR, {
+        "MuIsland account": "حساب MuIsland", "Sign in or create an account": "تسجيل الدخول أو إنشاء حساب",
+        "Email": "البريد الإلكتروني", "Password": "كلمة المرور", "At least 8 characters": "٨ أحرف على الأقل",
+        "Show password": "إظهار كلمة المرور", "Hide password": "إخفاء كلمة المرور", "Sign in": "تسجيل الدخول",
+        "Create account": "إنشاء حساب", "Working…": "جارٍ العمل…", "Up to date": "المزامنة مكتملة",
+        "Sync now": "مزامنة الآن", "Keep this device": "الاحتفاظ بنسخة هذا الجهاز", "Keep cloud version": "الاحتفاظ بالنسخة السحابية",
+        "Sign out of MuIsland": "تسجيل الخروج من MuIsland", "Sync saved sign-ins between my PCs": "مزامنة تسجيلات الدخول المحفوظة بين أجهزتي",
+        "Windows and Linux · encrypted before upload": "Windows وLinux · تُشفّر قبل الرفع",
+        "Sync your saved accounts between Windows and Linux.": "زامن حساباتك المحفوظة بين Windows وLinux.",
+        "Start with my saved accounts and appearance": "ابدأ بحساباتي المحفوظة والمظهر من هذا الجهاز",
+        "Signing out restores the local list. Claude and Codex stay signed in.": "تسجيل الخروج يعيد القائمة المحلية، ويظل Claude وCodex مسجّلَين.",
+        "Keep your MuIsland password safe. It unlocks your encrypted accounts; there is no password recovery.": "احتفظ بكلمة مرور MuIsland؛ فهي مفتاح حساباتك المشفّرة، ولا توجد استعادة لكلمة المرور.",
+        "Confirm your email, then sign in.": "أكّد بريدك الإلكتروني، ثم سجّل الدخول.", "Use at least 8 characters.": "استخدم ٨ أحرف على الأقل.",
+        "Enter a valid email address.": "أدخل بريدًا إلكترونيًا صحيحًا.", "Check your email, password and email confirmation.": "تحقّق من البريد وكلمة المرور وتأكيد البريد.",
+        "Both devices changed. Choose which list and appearance to keep.": "تغيّرت النسختان. اختر القائمة والمظهر اللذين تريد الاحتفاظ بهما.",
+        "Sync unavailable. Your local changes are safe.": "المزامنة غير متاحة. تغييراتك المحلية محفوظة."
+      });
       let data = {
         provider: "claude",
         theme: 4,
@@ -1881,12 +1905,14 @@
       // Menu pages ---------------------------------------------------------
       const DEPTH = { home: 0, settings: 1, edit: 1, section: 2, confirm: 2, notice: 2, auto: 2 };
       let section = 0;
+      const memberForm = { email: "", password: "", show: false, useLocal: true, busy: false, error: "" };
       const CATEGORIES = [
         ["Appearance & language", "palette"],
         ["Floating island", "ring"],
         ["Alerts & auto-switch", "bell"],
         ["General", "gearSmall"],
         ["Backup & recovery", "shield"],
+        ["MuIsland account", "lock"],
       ];
       function head(title, back, extra = "") {
         return `<div class="page-head">${back ? `<button class="icon-btn back" data-back aria-label="${esc(tr("Back"))}">${ICON.back}</button>` : ""}<h1>${esc(title)}</h1>${extra}</div>`;
@@ -1938,6 +1964,7 @@
         const t = data.theme >= AUTO ? tr("Match system") : arabic() ? THEMES[data.theme]?.arabic : THEMES[data.theme]?.name;
         const lang = { auto: tr("Automatic"), en: "English", ar: "العربية" }[s.language || "auto"];
         const off = tr("Off");
+        if (i === 5) return data.member?.email || tr("Sign in or create an account");
         if (i === 0) return `${t} · ${lang}`;
         if (i === 1) return [tr(s.circle ? "Circle" : "Pill"), s.circle_numbers ? { session: L.s, weekly: L.w, max: tr("Highest") }[s.circle_metric || "session"] : tr("Logo")].join(" · ");
         if (i === 2) {
@@ -1961,7 +1988,23 @@
       function sectionPage() {
         const s = S(), L = labels();
         let h = "";
-        if (section === 0) {
+        if (section === 5) {
+          const member = data.member || {}, disabled = data.busy || memberForm.busy ? "disabled" : "";
+          if (member.email) {
+            h += `<p dir="ltr">${esc(member.email)}</p><p class="hint">${esc(tr(member.message || "Up to date"))}</p>`;
+            h += `<div class="row"><div class="lbl"><b>${tr("Sync saved sign-ins between my PCs")}</b><small>${tr("Windows and Linux · encrypted before upload")}</small></div><button class="tog ${member.sync_signins ? "on" : ""}" role="switch" aria-checked="${!!member.sync_signins}" data-member="member_sync_signins" ${disabled}></button></div>`;
+            h += `<button class="btn wide" data-member="member_sync" ${disabled}>${tr("Sync now")}</button>`;
+            if (member.conflict) h += `<div class="member-actions"><button class="btn" data-member="member_sync" data-mode="device">${tr("Keep this device")}</button><button class="btn" data-member="member_sync" data-mode="cloud">${tr("Keep cloud version")}</button></div>`;
+            h += `<button class="btn wide danger" data-member="member_signout" ${disabled}>${tr("Sign out of MuIsland")}</button><p class="hint">${tr("Signing out restores the local list. Claude and Codex stay signed in.")}</p>`;
+          } else {
+            h += `<p class="hint">${tr("Sync your saved accounts between Windows and Linux.")}</p><label for="memberEmail">${tr("Email")}</label><div class="member-field"><input id="memberEmail" type="email" autocomplete="username" maxlength="254" value="${esc(memberForm.email)}" placeholder="name@example.com" ${disabled}></div>`;
+            const eye = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>${memberForm.show ? "" : '<path d="m3 3 18 18"/>'}</svg>`;
+            h += `<label for="memberPassword">${tr("Password")}</label><div class="member-field"><input id="memberPassword" type="${memberForm.show ? "text" : "password"}" autocomplete="current-password" maxlength="512" placeholder="${tr("At least 8 characters")}" ${disabled}><button class="icon-btn" data-member-eye aria-label="${tr(memberForm.show ? "Hide password" : "Show password")}" aria-pressed="${memberForm.show}" ${disabled}>${eye}</button></div>`;
+            h += `<label class="member-choice"><input type="checkbox" id="memberLocal" ${memberForm.useLocal ? "checked" : ""} ${disabled}>${tr("Start with my saved accounts and appearance")}</label>`;
+            if (memberForm.error || member.message) h += `<p class="hint" role="status">${esc(tr(memberForm.error || member.message))}</p>`;
+            h += `<div class="member-actions"><button class="btn primary" data-member="member_login" ${disabled}>${tr(memberForm.busy ? "Working…" : "Sign in")}</button><button class="btn" data-member="member_register" ${disabled}>${tr("Create account")}</button></div><p class="hint">${tr("Keep your MuIsland password safe. It unlocks your encrypted accounts; there is no password recovery.")}</p>`;
+          }
+        } else if (section === 0) {
           h += `<div class="sec">${tr("THEME")}</div><div class="themes">${[...THEMES.keys(), AUTO].map(themeTile).join("")}</div>`;
           h += `<div class="sec">${tr("LANGUAGE")}</div><div class="row col">${seg("language", [["auto", tr("Automatic")], ["en", "English"], ["ar", "العربية"]], s.language || "auto")}</div>`;
         } else if (section === 1) {
@@ -2097,7 +2140,7 @@
         if (a.nodeType === 1) {
           for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
           for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
-          if (a.tagName === "INPUT" && document.activeElement !== a && a.value !== (b.getAttribute("value") ?? "")) a.value = b.getAttribute("value") ?? "";
+          if (a.tagName === "INPUT" && a.id !== "memberPassword" && document.activeElement !== a && a.value !== (b.getAttribute("value") ?? "")) a.value = b.getAttribute("value") ?? "";
         }
         morphChildren(a, b);
       }
@@ -2183,6 +2226,9 @@
         if (role === "float") return paint(root, islandHTML("f"));
         if (role === "bubble") return paint(root, bubbleHTML("b"));
         paint(root, menuHTML());
+        const password = root.querySelector("#memberPassword");
+        if (password && password.value !== memberForm.password) password.value = memberForm.password;
+        if (view !== "section" || section !== 5) { memberForm.password = ""; memberForm.show = false; }
       }
 
       // ---------------------------------------------------------------- native bridge
@@ -2271,6 +2317,29 @@
           return;
         }
         const d = b.dataset;
+        if ("memberEye" in d) {
+          const field = root.querySelector("#memberPassword"), start = field?.selectionStart, end = field?.selectionEnd;
+          memberForm.show = !memberForm.show;
+          render();
+          const updated = root.querySelector("#memberPassword");
+          updated?.focus();
+          if (start != null) updated?.setSelectionRange(start, end);
+          return;
+        }
+        if (d.member) {
+          if (["member_login", "member_register"].includes(d.member)) {
+            const payload = { email: memberForm.email, password: memberForm.password, use_local: memberForm.useLocal };
+            memberForm.busy = true; memberForm.error = ""; render();
+            try {
+              const result = await invoke(d.member, payload);
+              if (result?.settings) data = {...result, desktop: data.desktop, version: data.version};
+            } catch (error) { memberForm.error = error.message; }
+            finally { payload.password = ""; memberForm.password = ""; memberForm.show = false; memberForm.busy = false; render(); }
+          } else {
+            await command(d.member, d.member === "member_sync_signins" ? { enabled: !data.member?.sync_signins } : { mode: d.mode || "auto" });
+          }
+          return;
+        }
         if (d.handoff) {
           await command(d.handoff, {index:Number(d.index || 0)});
           return;
@@ -2386,6 +2455,9 @@
         menuClick(e);
       });
       document.addEventListener("input", (e) => {
+        if (e.target.id === "memberEmail") { memberForm.email = e.target.value; return; }
+        if (e.target.id === "memberPassword") { memberForm.password = e.target.value; return; }
+        if (e.target.id === "memberLocal") { memberForm.useLocal = e.target.checked; return; }
         const k = e.target.dataset?.size;
         if (!k) return;
         const el = e.target, v = +el.value;
@@ -2419,6 +2491,11 @@
           card.click();
         }
         if (e.key === "Enter" && e.target.id === "accountName") root.querySelector("[data-name]")?.click();
+        if (e.key === "Enter" && ["memberEmail", "memberPassword"].includes(e.target.id)) {
+          e.preventDefault();
+          if (e.target.id === "memberEmail") root.querySelector("#memberPassword")?.focus();
+          else root.querySelector('[data-member="member_login"]')?.click();
+        }
       });
       setInterval(async () => {
         const a = data.usage_alert;

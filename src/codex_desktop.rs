@@ -7,7 +7,9 @@ use std::{
 };
 
 pub fn home() -> io::Result<PathBuf> {
-    Ok(crate::profiles::base()?.join("codex-desktop-home"))
+    // The installed Desktop process is shared by this Windows user. Signing
+    // into MuIsland must not point detection at a new, empty Desktop home.
+    Ok(crate::profiles::guest_base()?.join("codex-desktop-home"))
 }
 
 fn powershell(script: &str, vars: &[(&str, &std::ffi::OsStr)]) -> io::Result<()> {
@@ -85,7 +87,7 @@ pub fn prepare() -> io::Result<()> {
         ));
     }
     crate::profiles::write_atomic(
-        &crate::profiles::base()?.join("codex-terminal-home.json"),
+        &crate::profiles::guest_base()?.join("codex-terminal-home.json"),
         &serde_json::to_vec(&source).map_err(io::Error::other)?,
     )?;
     if !dest.join(".muisland-ready").is_file() {

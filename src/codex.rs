@@ -20,7 +20,7 @@ pub fn home() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("Codex home not found"))?;
     if path == desktop_home()? {
         let path: PathBuf = serde_json::from_slice(&fs::read(
-            profiles::base()?.join("codex-terminal-home.json"),
+            profiles::guest_base()?.join("codex-terminal-home.json"),
         )?)
         .map_err(io::Error::other)?;
         return Ok(path);
@@ -90,6 +90,34 @@ pub fn account_identity(slot: usize) -> io::Result<String> {
 }
 pub fn saved(slot: usize) -> bool {
     snapshot(slot).is_ok_and(|p| p.is_file())
+}
+/// Plaintext Codex sign-in for the cloud copy, and its fingerprint.
+pub fn cloud_export(slot: usize) -> io::Result<Vec<u8>> {
+    profiles::dpapi(&fs::read(snapshot(slot)?)?, false)
+}
+pub fn cloud_stamp(slot: usize) -> io::Result<String> {
+    let meta = fs::symlink_metadata(snapshot(slot)?)?;
+    let changed = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|t| t.as_nanos())
+        .unwrap_or(0);
+    Ok(format!("{}:{changed}", meta.len()))
+}
+/// Installs a plaintext Codex sign-in into a slot that has none yet.
+pub fn cloud_install(slot: usize, bytes: &[u8]) -> io::Result<()> {
+    if !(1..=accounts::MAX_ACCOUNTS).contains(&slot) {
+        return Err(io::Error::other("Invalid account slot"));
+    }
+    let auth: Value = serde_json::from_slice(bytes).map_err(|_| {
+        io::Error::other("Saved Codex sign-in is invalid")
+    })?;
+    identity(&auth)?;
+    if saved(slot) {
+        return Err(io::Error::other("This account already has a saved sign-in"));
+    }
+    profiles::write_atomic(&snapshot(slot)?, &profiles::dpapi(bytes, true)?)
 }
 /// Another saved slot holding this Codex account, if any.
 pub fn slot_holding(identity: &str, except: usize) -> Option<usize> {

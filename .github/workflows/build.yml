@@ -2,7 +2,7 @@ name: Windows and Linux builds
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'linux/**', 'scripts/AccountTransfer*', 'scripts/CompileTransferHost.ps1', 'scripts/test-account-transfer.ps1', 'transfer-accounts.ps1', 'Cargo.*', 'build.sh', '.github/workflows/build.yml']
+    paths: ['src/**', 'linux/**', 'tests/**', 'scripts/AccountTransfer*', 'scripts/CompileTransferHost.ps1', 'scripts/test-account-transfer.ps1', 'transfer-accounts.ps1', 'Cargo.*', 'build.sh', '.github/workflows/build.yml']
   pull_request:
   workflow_dispatch:
 permissions:

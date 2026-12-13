@@ -5,7 +5,7 @@ use windows::{
     core::VARIANT,
     Win32::{System::Com::*, UI::Accessibility::*},
 };
-use windows_sys::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
+use windows_sys::Win32::{Foundation::*, UI::{Shell::*, WindowsAndMessaging::*}};
 
 pub fn is_quit_label(label: &str) -> bool {
     let label = label.replace('&', "");
@@ -69,11 +69,14 @@ unsafe fn invoke_native_quit(ids: &[u32]) -> bool {
         let mut info: GUITHREADINFO = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
         let thread = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
-        let owner = if GetGUIThreadInfo(thread, &mut info) != 0 {
+        let mut owner = if GetGUIThreadInfo(thread, &mut info) != 0 {
             info.hwndMenuOwner
         } else {
-            GetWindow(hwnd, GW_OWNER)
+            std::ptr::null_mut()
         };
+        if owner.is_null() {
+            owner = GetWindow(hwnd, GW_OWNER);
+        }
         GetWindowThreadProcessId(owner, &mut pid);
         if !owner.is_null() && search.ids.contains(&pid) {
             PostMessageW(owner, WM_CANCELMODE, 0, 0);
@@ -160,12 +163,12 @@ unsafe fn invoke_quit(ids: &[u32]) -> windows::core::Result<bool> {
 
 pub fn request_quit(ids: &[u32]) -> bool {
     unsafe {
-        // Electron's notify icon host uses WM_APP+1, icon ids starting at 2.
+        // Electron's notify icon host uses WM_APP+1, with increasing icon ids.
         // Restrict the callback to a host belonging to the verified Desktop PIDs.
         // https://github.com/electron/electron/blob/main/shell/browser/ui/win/notify_icon_host.cc
         let class: Vec<u16> = "Electron_NotifyIconHostWindow\0".encode_utf16().collect();
         let mut host = std::ptr::null_mut();
-        let mut requested = false;
+        let mut hosts = Vec::new();
         loop {
             host = FindWindowExW(std::ptr::null_mut(), host, class.as_ptr(), std::ptr::null());
             if host.is_null() {
@@ -175,22 +178,43 @@ pub fn request_quit(ids: &[u32]) -> bool {
             GetWindowThreadProcessId(host, &mut pid);
             if ids.contains(&pid) {
                 AllowSetForegroundWindow(pid);
-                requested |= PostMessageW(host, WM_APP + 1, 2, WM_RBUTTONDOWN as LPARAM) != 0;
+                hosts.push(host);
             }
         }
-        if !requested {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(150));
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            if invoke_native_quit(ids) {
-                return true;
+        for host in hosts {
+            // Query the shell rather than assuming that the first icon still
+            // exists. Recreating a Tray increments Electron's icon id.
+            let mut icons = Vec::new();
+            for icon in 2..=256 {
+                let mut identifier: NOTIFYICONIDENTIFIER = std::mem::zeroed();
+                identifier.cbSize = std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32;
+                identifier.hWnd = host;
+                identifier.uID = icon;
+                let mut bounds: RECT = std::mem::zeroed();
+                if Shell_NotifyIconGetRect(&identifier, &mut bounds) >= 0 {
+                    icons.push(icon);
+                }
             }
-            if invoke_quit(ids).unwrap_or(false) {
-                return true;
+            // GUID icons and an unavailable Explorer may not resolve by id.
+            // Keep the original callback as a fallback in that case.
+            if icons.is_empty() {
+                icons.push(2);
             }
-            std::thread::sleep(Duration::from_millis(100));
+            for icon in icons {
+                if PostMessageW(host, WM_APP + 1, icon as WPARAM, WM_RBUTTONDOWN as LPARAM) == 0 {
+                    continue;
+                }
+                std::thread::sleep(Duration::from_millis(150));
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    if invoke_native_quit(ids) || invoke_quit(ids).unwrap_or(false) {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                // Dismiss only this verified app's menu before another icon.
+                PostMessageW(host, WM_CANCELMODE, 0, 0);
+            }
         }
         false
     }
@@ -223,7 +247,7 @@ mod tests {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 return 0;
             }
-            if message == WM_APP + 1 && w == 2 && l == WM_RBUTTONDOWN as LPARAM {
+            if message == WM_APP + 1 && w == 7 && l == WM_RBUTTONDOWN as LPARAM {
                 let menu = CreatePopupMenu();
                 let label: Vec<u16> = "Quit Codex\0".encode_utf16().collect();
                 AppendMenuW(menu, MF_STRING, 1001, label.as_ptr());
@@ -237,6 +261,11 @@ mod tests {
                 return 0;
             }
             if message == WM_CLOSE {
+                let mut icon: NOTIFYICONDATAW = std::mem::zeroed();
+                icon.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+                icon.hWnd = hwnd;
+                icon.uID = 7;
+                Shell_NotifyIconW(NIM_DELETE, &icon);
                 DestroyWindow(hwnd);
                 PostQuitMessage(0);
                 return 0;
@@ -267,6 +296,8 @@ mod tests {
                     break handle.parse::<usize>().unwrap() as HWND;
                 }
             };
+            assert!(!request_quit(&[std::process::id()]), "another process's tray must be ignored");
+            assert!(child.try_wait().unwrap().is_none());
             let requested = request_quit(&[child.id()]);
             let deadline = Instant::now() + Duration::from_secs(3);
             while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
@@ -308,6 +339,16 @@ mod tests {
                 std::ptr::null(),
             );
             assert!(!hwnd.is_null());
+            // A recreated Electron tray no longer has id 2. Publish a real
+            // shell icon so discovery must find id 7 to open this menu.
+            let mut icon: NOTIFYICONDATAW = std::mem::zeroed();
+            icon.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            icon.hWnd = hwnd;
+            icon.uID = 7;
+            icon.uFlags = NIF_MESSAGE | NIF_ICON;
+            icon.uCallbackMessage = WM_APP + 1;
+            icon.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
+            assert_ne!(Shell_NotifyIconW(NIM_ADD, &icon), 0);
             println!("TRAY_FIXTURE={}", hwnd as usize);
             std::io::stdout().flush().unwrap();
             let mut message = std::mem::zeroed();

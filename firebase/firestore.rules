@@ -1,0 +1,53 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /profiles/{uid} {
+      function owner() {
+        return request.auth != null && request.auth.uid == uid
+          && request.auth.token.email_verified == true;
+      }
+      function valid() {
+        let data = request.resource.data;
+        return data.keys().hasOnly(['revision', 'payload'])
+          && data.revision is int && data.payload is string
+          && data.payload.size() <= 131072 && data.payload.size() >= 58 && data.payload.matches('[0-9a-f]+');
+      }
+      allow get: if owner();
+      allow create: if owner() && valid() && request.resource.data.revision == 1;
+      allow update: if owner() && valid()
+        && request.resource.data.revision == resource.data.revision + 1;
+    }
+
+    // Saved provider sign-ins: a tiny header plus fixed-size encrypted chunks.
+    // The header is written last, so a reader never mixes two revisions.
+    match /sessions/{uid} {
+      function owner() {
+        return request.auth != null && request.auth.uid == uid
+          && request.auth.token.email_verified == true;
+      }
+      function header() {
+        let data = request.resource.data;
+        return data.keys().hasOnly(['revision', 'parts'])
+          && data.revision is int && data.parts is int
+          && data.revision >= 1 && data.revision < 1000000
+          && data.parts >= 1 && data.parts <= 63;
+      }
+      allow get: if owner();
+      allow create: if owner() && header() && request.resource.data.revision == 1;
+      allow update: if owner() && header()
+        && request.resource.data.revision == resource.data.revision + 1;
+      match /chunks/{index} {
+        function valid() {
+          let data = request.resource.data;
+          return data.keys().hasOnly(['index', 'data'])
+            && data.index is int && data.index >= 0 && data.index <= 62
+            && data.data is string
+            && data.data.size() >= 4 && data.data.size() <= 131072
+            && data.data.matches('[A-Za-z0-9+/=]+');
+        }
+        allow get: if owner();
+        allow create, update: if owner() && valid();
+      }
+    }
+  }
+}

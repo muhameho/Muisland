@@ -92,6 +92,7 @@ Start-Process .\demo\index.html
 
 ## Features
 
+- **Optional MuIsland account on Windows and Linux** — sync account names, appearance and, if you choose, saved provider sign-ins across Windows, Ubuntu and other supported Linux distributions. Each user gets a separate local profile. [How sign-in works](#muisland-account)
 - **Claude / Codex tabs** — keep provider profiles and usage separate.
 - **Ten themes** — Midnight (default), Lavender, Ocean, Sunset, Graphite, Forest, Sakura, Aurora, Daylight and Latte, plus *Match Windows*, which follows the system light/dark setting.
 - **English and Arabic** — the interface mirrors right-to-left for Arabic. It follows the Windows display language until you choose one.
@@ -287,9 +288,31 @@ On Linux, data is stored in `$XDG_DATA_HOME/muisland` (default `~/.local/share/m
 
 Windows encryption uses DPAPI and is tied to the current Windows user. It does not protect against other software running as that user. Treat snapshots, backups, and recovered files as sensitive; do not commit or share them.
 
+### MuIsland account
+
+1. Open **Settings → MuIsland account**. Enter your email and a unique password of at least 8 characters. Choose **Create account**.
+2. Open the verification link in your email. Return to MuIsland and enter your credentials. **Start with my saved accounts and appearance** is on by default: it copies this PC's saved Claude and Codex sign-ins into your MuIsland profile and keeps the original local files. Existing cloud accounts are retained; different local account IDs are added as separate cards rather than matched by name. Turn it off to open only your cloud list.
+3. Choose **Sign in**. On the new PC, select a synced Claude card and choose **Open Claude Desktop**. Sign in there, return to the card and select **Link current account**. For Codex, sign in locally and choose **Save** on its card. Check which account is open before linking. A synced name alone does not verify a provider identity.
+   With **Sync saved sign-ins between my PCs** on (the default), any saved Claude Desktop/Claude Code or Codex sign-in that already exists on another PC is copied into its matching card on this PC automatically, so that card needs no new sign-in. Cards that were only ever names still need the link or Save step above.
+4. Open the same page for **Sync now** or **Sign out of MuIsland**. Signing out on this PC restores your original local list. It leaves the signed-in profile's encrypted files on disk and does not sign out of Claude, Codex or other PCs.
+
+Windows and Linux use the same MuIsland account and encrypted cloud protocol. Windows ↔ Windows, Windows ↔ Linux and Linux ↔ Linux are supported, including Ubuntu and the Linux distributions listed in the [Linux guide](docs/LINUX.md). Both computers need this updated version. The clients check local edits every few seconds and remote changes about every five minutes. Use **Sync now** before moving to another PC. If both copies change, choose which list and appearance to keep. A remote deletion cannot silently unlink a saved account. You can continue using the last local copy offline.
+
+Claude Desktop's Safe Storage cache and cookie database are re-encrypted for the receiving computer, rather than copied with a foreign Windows/desktop-keyring key. Linux needs an unlocked Secret Service keyring and Claude's own Safe Storage key. On a fresh Linux installation, open Claude Desktop once to initialize that key, then choose **Sync now**; a new provider login is only needed if its saved session has expired or cannot be converted safely. Codex file authentication and Claude Code's saved OAuth keys use the same wire format on both systems. Original local profiles remain intact. Provider chats, projects and running tasks are not transferred.
+
+Firebase Authentication receives the email and a derived login credential. Firestore in Milan stores one encrypted document per verified user, with a visible revision number. The document contains random profile identifiers, provider names, account labels, theme, interface language, island shape, number display, metric and motion preference. Provider credentials, usage, backups, chats, local paths and switching behavior stay out of that document.
+
+With **Sync saved sign-ins between my PCs** enabled, saved Claude Desktop cookies and storage, Claude Code OAuth keys and Codex file authentication travel in a second encrypted document, split into chunks of at most 128 KB. Both documents are sealed with AES-256-GCM under a key derived from your MuIsland password with PBKDF2-HMAC-SHA256 and 600,000 iterations. Firebase stores ciphertext; conversion and decryption happen locally in the clients. Only a matching login can open them, and owner-only Firestore rules control access. Turn the toggle off to stop uploading and restoring sign-ins; the last encrypted cloud copy is not deleted.
+
+The [Firestore rules](firebase/firestore.rules) restrict access to the matching user and require sequential revisions. They now cover the `sessions` collection and its chunks; copy the file into the Firebase console (or run `firebase deploy --only firestore:rules`) once. Older rules reject sign-in sync with a permission error while the names still sync.
+
+Copied sign-ins are snapshots, not permanent credentials. If Anthropic or OpenAI expires or revokes one, the card needs a fresh sign-in and Save. Chromium app-bound protection and unrecognized encryption formats cannot be converted automatically; Muisland keeps the original profile and reports the problem. Interoperability is exercised with invented Windows/Linux encrypted fixtures, GTK/WebKit UI tests and a real disposable Secret Service keyring; a live provider session across two physical PCs has not been verified.
+
+The client derives separate login and encryption values with PBKDF2-HMAC-SHA256 and 600,000 iterations per purpose. It encrypts each document with AES-256-GCM using a fresh nonce. **Keep your password safe. There is no password recovery for this encrypted list.** Windows DPAPI protects the remembered session in `%LOCALAPPDATA%\MuIslandUsers\active.bin`; Linux encrypts `member.bin` under the Secret Service-backed local vault key. The app stays signed in until you sign out. Use separate OS user accounts on shared PCs.
+
 ### Transfer saved accounts between Windows computers
 
-Open **Settings → Backup & recovery** on Windows. The **Export accounts** and **Import accounts** buttons open dialogs in English or Arabic, matching the app language. The executable includes the transfer tools.
+While signed out of MuIsland, open **Settings → Backup & recovery → Advanced · Manual transfer** on Windows. This optional tool works on the original local list. The **Export accounts** and **Import accounts** buttons open separate dialogs in English or Arabic, matching the app language. The executable includes the transfer tools.
 
 1. On the original computer, choose **Export accounts**. Check one account or several accounts, or use **Select all**. Saved Claude and Codex accounts appear together with their app names.
 2. Choose a new `.muisland` filename and a password of at least 12 characters, then choose **Export selected**.
@@ -360,7 +383,7 @@ Tests cover account isolation, confirmation ordering, backup safety, quota parsi
 | Launch option | Purpose |
 | --- | --- |
 | `--preview` | Sample accounts and usage, without reading credentials, contacting the usage API, changing Claude, or persisting preferences |
-| `--no-network` | Run with usage requests disabled for that process |
+| `--no-network` | Disable usage requests, MuIsland sign-in and cloud sync for that process |
 | `--render-previews <folder>` | Export sample UI renderings (PNG) without opening a window |
 | `--render-motion <folder>` | Export 60 fps animation frames (PNG) using the live springs |
 | `--show` / `--reset-position` | Windows: open the panel, or move the island back to the top of the main screen |

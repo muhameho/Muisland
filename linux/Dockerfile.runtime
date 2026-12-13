@@ -18,5 +18,6 @@ RUN command -v dbus-run-session
 COPY Cargo.toml README.md ./
 COPY docs ./docs
 COPY linux ./linux
+COPY tests ./tests
 RUN python3 linux/package-source.py && tar -xzf dist/*-linux-any.tar.gz -C /tmp && mkdir -p target/release && cp -R /tmp/muisland-*-linux-any/. target/release/ && python3 -m unittest discover -s linux -v && ./target/release/muisland --check-env && bash linux/package-test.sh dist/*-linux-any.tar.gz
 CMD ["dbus-run-session", "--", "bash", "linux/x11-test.sh"]
