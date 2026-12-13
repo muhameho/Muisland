@@ -4,6 +4,10 @@ The custom confirmation page lives at `demo/auth/` and is published with the exi
 
 `https://muhameho.github.io/Muisland/auth/`
 
+## Live activation status (2026-12-13)
+
+The page is published on GitHub Pages and its tests passed. Attempting to save sender/subject changes in the actual Firebase project produced this console restriction: **“Email template updates are currently unavailable for this project.”** Firebase directs the project owner to Support. The save was rejected: the live sender remains `noreply@muisland-3ddb8.firebaseapp.com`, its sender name is unset, and the original subject and action URL remain in place. The new page is **not yet used by verification emails**. The settings below are the reviewed intended configuration, not claims of an applied deployment. See the prepared [support request](SUPPORT-EMAIL-TEMPLATES.md).
+
 Firebase Console → Authentication → Templates → Email address verification:
 
 - Sender name: **MuIsland**
@@ -17,7 +21,7 @@ Firebase's standard verification-email message body is read-only in this project
 
 ## Page behavior
 
-- Verifies only `mode=verifyEmail` and this project's public API key.
+- Directly verifies only `mode=verifyEmail` and this project's public API key. Because Firebase applies the custom URL across templates, known non-verification actions offer an explicit continuation to the fixed official project handler; arbitrary continuation destinations are never followed.
 - Sends the one-time code only to the fixed Firebase endpoint, after the user presses Confirm.
 - Removes action-code query parameters from subsequent browser history/referrers. No analytics, external fonts, SDK CDNs or arbitrary continuation redirects.
 - Reports expired/used links, network failures and unverified responses without claiming success. The page never asks for a password and never accesses provider sessions.

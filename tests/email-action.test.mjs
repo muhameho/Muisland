@@ -20,6 +20,17 @@ test('language and safe previews do not apply a code',()=>{
   assert.equal(parseAction('https://example.com/?preview=success').code,null);
   assert.equal(parseAction('https://example.com/?preview=success').preview,'success');
 });
+test('other template actions use only the official project handler without continuation redirects',()=>{
+  const other=parseAction(link.replace('verifyEmail','resetPassword')+'&continueUrl=https://evil.example/');
+  assert.equal(other.code,null);
+  const target=new URL(other.fallback);
+  assert.equal(target.origin,'https://muisland-3ddb8.firebaseapp.com');
+  assert.equal(target.pathname,'/__/auth/action');
+  assert.equal(target.searchParams.get('mode'),'resetPassword');
+  assert.equal(target.searchParams.get('oobCode'),code);
+  assert.equal(target.searchParams.has('continueUrl'),false);
+  assert.equal(parseAction(link.replace(API_KEY,'untrusted-project').replace('verifyEmail','resetPassword')).fallback,null);
+});
 test('confirmation sends only the one-time code to the pinned Firebase endpoint',async()=>{
   let calls=0;
   const state=await confirmCode(code,async(url,options)=>{
