@@ -11,6 +11,7 @@ pub enum SwitchTarget {
     Terminal,
     Desktop,
     Both,
+    Browser,
 }
 impl SwitchTarget {
     pub fn terminal(self) -> bool {
@@ -24,6 +25,7 @@ impl SwitchTarget {
             Self::Terminal => "terminal",
             Self::Desktop => "desktop",
             Self::Both => "both",
+            Self::Browser => "browser",
         }
     }
     fn from_value(value: &Value, fallback: Self) -> Self {
@@ -31,6 +33,7 @@ impl SwitchTarget {
             Some("terminal") => Self::Terminal,
             Some("desktop") => Self::Desktop,
             Some("both") => Self::Both,
+            Some("browser") => Self::Browser,
             _ => fallback,
         }
     }
@@ -61,6 +64,8 @@ pub struct Settings {
     pub share_sessions: bool,
     pub claude_switch_target: SwitchTarget,
     pub codex_switch_target: SwitchTarget,
+    pub claude_switch_browser: bool,
+    pub codex_switch_browser: bool,
     /// Remember confirmation for one-click Codex Desktop switches.
     pub reopen_codex: bool,
     /// Folder of the Cowork task being handed off between accounts.
@@ -84,6 +89,7 @@ pub struct Settings {
     pub circle_metric: usize,
     /// Copy saved provider sign-ins to the MuIsland cloud account.
     pub cloud_sessions: bool,
+    pub cloud_browser_sessions: bool,
     /// Fingerprint and revision of the last uploaded sign-in document.
     pub cloud_sessions_stamp: String,
     pub cloud_sessions_rev: u64,
@@ -114,6 +120,8 @@ impl Default for Settings {
             share_sessions: true,
             claude_switch_target: SwitchTarget::Both,
             codex_switch_target: SwitchTarget::Both,
+            claude_switch_browser: false,
+            codex_switch_browser: false,
             reopen_codex: false,
             handoff_folder: None,
             menu_scale: 1.0,
@@ -131,6 +139,7 @@ impl Default for Settings {
             language_unset: true,
             circle_metric: 0,
             cloud_sessions: true,
+            cloud_browser_sessions: true,
             cloud_sessions_stamp: String::new(),
             cloud_sessions_rev: 0,
             cloud_sessions_at: 0,
@@ -148,6 +157,9 @@ impl Settings {
         } else {
             self.claude_switch_target
         }
+    }
+    pub fn switch_browser(&self) -> bool {
+        self.switch_target() == SwitchTarget::Browser || if self.provider == 0 { self.claude_switch_browser } else { self.codex_switch_browser }
     }
     pub fn load() -> io::Result<Self> {
         let p = profiles::base()?.join("muisland-settings.bin");
@@ -250,6 +262,9 @@ impl Settings {
         }
         result.circle_metric = v["circle_metric"].as_u64().unwrap_or(0).min(2) as usize;
         result.cloud_sessions = v["cloud_sessions"].as_bool().unwrap_or(true);
+        result.cloud_browser_sessions = v["cloud_browser_sessions"].as_bool().unwrap_or(true);
+        result.claude_switch_browser = v["claude_switch_browser"].as_bool().unwrap_or(false);
+        result.codex_switch_browser = v["codex_switch_browser"].as_bool().unwrap_or(false);
         result.cloud_sessions_stamp = v["cloud_sessions_stamp"]
             .as_str()
             .filter(|s| s.len() <= 64 * 1024)
@@ -311,7 +326,7 @@ impl Settings {
         } else {
             (&self.other_accounts, &self.accounts)
         };
-        json!({"version":4,"accounts":rows(claude),"codex_accounts":rows(codex),"provider":self.provider,"theme":self.theme,"protect_local":self.protect_local,"share_sessions":self.share_sessions,"reopen_codex":self.reopen_codex,"claude_switch_target":self.claude_switch_target.as_str(),"codex_switch_target":self.codex_switch_target.as_str(),"handoff_folder":self.handoff_folder,"menu_scale":self.menu_scale,"float_scale":self.float_scale,"bubble_scale":self.bubble_scale,"circle":self.circle,"reduced_motion":self.reduced_motion,"circle_numbers":self.circle_numbers,"usage_alerts":self.usage_alerts,"session_threshold":self.session_threshold,"weekly_threshold":self.weekly_threshold,"auto_switch":self.auto_switch,"pause_for_work":self.pause_for_work,"language":self.language,"circle_metric":self.circle_metric,"cloud_sessions":self.cloud_sessions,"cloud_sessions_stamp":self.cloud_sessions_stamp,"cloud_sessions_rev":self.cloud_sessions_rev,"cloud_sessions_at":self.cloud_sessions_at,"tray":self.tray,"hotkey":self.hotkey,"show_island":self.show_island,"position":self.position.map(|(x,y)|json!([x,y]))})
+        json!({"version":4,"accounts":rows(claude),"codex_accounts":rows(codex),"provider":self.provider,"theme":self.theme,"protect_local":self.protect_local,"share_sessions":self.share_sessions,"reopen_codex":self.reopen_codex,"claude_switch_target":self.claude_switch_target.as_str(),"codex_switch_target":self.codex_switch_target.as_str(),"claude_switch_browser":self.claude_switch_browser,"codex_switch_browser":self.codex_switch_browser,"handoff_folder":self.handoff_folder,"menu_scale":self.menu_scale,"float_scale":self.float_scale,"bubble_scale":self.bubble_scale,"circle":self.circle,"reduced_motion":self.reduced_motion,"circle_numbers":self.circle_numbers,"usage_alerts":self.usage_alerts,"session_threshold":self.session_threshold,"weekly_threshold":self.weekly_threshold,"auto_switch":self.auto_switch,"pause_for_work":self.pause_for_work,"language":self.language,"circle_metric":self.circle_metric,"cloud_sessions":self.cloud_sessions,"cloud_browser_sessions":self.cloud_browser_sessions,"cloud_sessions_stamp":self.cloud_sessions_stamp,"cloud_sessions_rev":self.cloud_sessions_rev,"cloud_sessions_at":self.cloud_sessions_at,"tray":self.tray,"hotkey":self.hotkey,"show_island":self.show_island,"position":self.position.map(|(x,y)|json!([x,y]))})
     }
     pub fn select_provider(&mut self, provider: usize) {
         let provider = provider.min(1);
@@ -449,6 +464,12 @@ mod tests {
         );
         assert_eq!(invalid.claude_switch_target, SwitchTarget::Both);
         assert_eq!(invalid.codex_switch_target, SwitchTarget::Both);
+        settings.claude_switch_target = SwitchTarget::Browser;
+        settings.codex_switch_browser = true;
+        let loaded = Settings::from_value(&settings.to_value());
+        assert_eq!(loaded.claude_switch_target, SwitchTarget::Browser);
+        assert!(loaded.switch_browser());
+        assert!(loaded.codex_switch_browser);
     }
     #[test]
     fn new_preferences_roundtrip_and_old_files_keep_working() {

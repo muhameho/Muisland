@@ -66,21 +66,18 @@ unsafe fn invoke_native_quit(ids: &[u32]) -> bool {
         let Some(command) = crate::profiles::quit_menu_command(menu as HMENU, 0) else {
             return 1;
         };
-        let mut info: GUITHREADINFO = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
-        let thread = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
-        let mut owner = if GetGUIThreadInfo(thread, &mut info) != 0 {
-            info.hwndMenuOwner
-        } else {
-            std::ptr::null_mut()
-        };
-        if owner.is_null() {
-            owner = GetWindow(hwnd, GW_OWNER);
-        }
-        GetWindowThreadProcessId(owner, &mut pid);
-        if !owner.is_null() && search.ids.contains(&pid) {
-            PostMessageW(owner, WM_CANCELMODE, 0, 0);
-            search.invoked = PostMessageW(owner, WM_COMMAND, command as WPARAM, 0) != 0;
+        for position in 0..GetMenuItemCount(menu as HMENU) {
+            if GetMenuItemID(menu as HMENU, position) != command {
+                continue;
+            }
+            // Select within the verified popup, then let its modal menu loop
+            // handle Enter. Electron uses TPM_RETURNCMD, so posting WM_COMMAND
+            // to the owner bypasses the actual selection and leaves it open.
+            let mut result = 0;
+            if SendMessageTimeoutW(hwnd, 0x01e5 /* MN_SELECTITEM */, position as WPARAM, 0, SMTO_ABORTIFHUNG, 100, &mut result) != 0 {
+                search.invoked = PostMessageW(hwnd, WM_KEYDOWN, 0x0d /* VK_RETURN */, 0) != 0;
+            }
+            break;
         }
         if search.invoked {
             0
@@ -204,14 +201,15 @@ pub fn request_quit(ids: &[u32]) -> bool {
                 if PostMessageW(host, WM_APP + 1, icon as WPARAM, WM_RBUTTONDOWN as LPARAM) == 0 {
                     continue;
                 }
-                std::thread::sleep(Duration::from_millis(150));
+                std::thread::sleep(Duration::from_millis(20));
                 let deadline = Instant::now() + Duration::from_secs(3);
                 while Instant::now() < deadline {
-                    if invoke_native_quit(ids) || invoke_quit(ids).unwrap_or(false) {
+                    if invoke_native_quit(ids) {
                         return true;
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(20));
                 }
+                if invoke_quit(ids).unwrap_or(false) { return true; }
                 // Dismiss only this verified app's menu before another icon.
                 PostMessageW(host, WM_CANCELMODE, 0, 0);
             }
@@ -242,9 +240,9 @@ mod tests {
             w: WPARAM,
             l: LPARAM,
         ) -> LRESULT {
-            if message == WM_COMMAND && w & 0xffff == 1001 {
-                QUIT.store(true, Ordering::SeqCst);
-                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            if message == WM_COMMAND {
+                // Electron consumes TrackPopupMenu's return value. A posted
+                // WM_COMMAND is not a selection and must not pass this fixture.
                 return 0;
             }
             if message == WM_APP + 1 && w == 7 && l == WM_RBUTTONDOWN as LPARAM {
@@ -252,7 +250,7 @@ mod tests {
                 let label: Vec<u16> = "Quit Codex\0".encode_utf16().collect();
                 AppendMenuW(menu, MF_STRING, 1001, label.as_ptr());
                 SetForegroundWindow(hwnd);
-                let command = TrackPopupMenu(menu, 0, 50, 50, 0, hwnd, std::ptr::null());
+                let command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, 50, 50, 0, hwnd, std::ptr::null());
                 DestroyMenu(menu);
                 if command == 1001 {
                     QUIT.store(true, Ordering::SeqCst);

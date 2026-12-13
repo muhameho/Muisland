@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import secrets
 import time
@@ -12,6 +13,7 @@ import urllib.parse
 import urllib.request
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import cloud_portable as portable
+import browser_sessions
 
 PROJECT = "muisland-3ddb8"
 API_KEY = "AIzaSyBsNgRnq_E9QUgLdrMzxOsl_5hVf34Mx00"
@@ -19,6 +21,8 @@ CONFLICT = "Both devices changed. Choose which list and appearance to keep."
 LOCAL = "Could not open the local profile. Original accounts were kept."
 INVALID = "Could not verify the encrypted profile."
 CHUNK = 120000
+BACKUP_MAGIC = b"MUISLAND-LINUX-BACKUP-1\n"
+BACKUP_LIMIT = 16 * 1024 * 1024
 
 
 def encode(value):
@@ -69,6 +73,8 @@ def request(host, path, body=None, token="", form=False):
             return None
         if error.code == 429:
             raise ValueError("Too many attempts. Try again later.") from None
+        if error.code == 412 and "/chunks/browser_" in path:
+            raise ValueError(browser_sessions.CONFLICT) from None
         if host == "identitytoolkit.googleapis.com":
             raise ValueError("Check your email, password and email confirmation.") from None
         if error.code in (403, 409):
@@ -102,6 +108,120 @@ def snapshot(settings):
 
 
 class Cloud:
+    def backup(self, action, data):
+        """Offline password-protected backup; never exports the MuIsland session."""
+        if self.s.preview:
+            raise ValueError("Account backup is available outside preview mode")
+        with self.s.lock:
+            if self.s.busy:
+                raise ValueError("Wait for the current action")
+            self.s.busy = True
+        try:
+            password = data.get("password", "")
+            if not isinstance(password, str) or not 8 <= len(password) <= 1024:
+                raise ValueError("Use at least 8 characters.")
+            path = Path(data["path"])
+            if action == "backup_export":
+                rows, available = [], None
+                for p in ("claude", "codex"):
+                    for account in self.s.settings[p]:
+                        if account.get("draft") or not self._saved(p, account["slot"]):
+                            continue
+                        row = dict(provider=p, name=account["name"])
+                        slot = account["slot"]
+                        if p == "codex":
+                            row["auth"] = self.s.vault.read_json(self.s.snapshot_name(p, slot))
+                        else:
+                            if available is None:
+                                available = portable.passwords()
+                            cli = self.s.vault.read_json(self.s.cli_name(slot)) if self.s.vault.exists(self.s.cli_name(slot)) else None
+                            profile = self.s.vault.read_json(self.s.snapshot_name(p, slot)) if self.s.vault.exists(self.s.snapshot_name(p, slot)) else {"config": {"lastKnownAccountUuid": (cli or {}).get("oauthAccount", {}).get("accountUuid")}, "files": {}}
+                            row.update(portable.export_claude(profile, cli, available=available))
+                        rows.append(row)
+                if not rows:
+                    raise ValueError("No saved accounts were found on this computer.")
+                plain = encode(dict(version=1, accounts=rows))
+                if len(plain) > BACKUP_LIMIT - 1024:
+                    raise ValueError("Saved sign-ins are too large to back up.")
+                salt, nonce = secrets.token_bytes(32), secrets.token_bytes(12)
+                header = BACKUP_MAGIC + salt + nonce
+                key = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600000, 32)
+                encrypted = header + AESGCM(key).encrypt(nonce, plain, header)
+                # Exclusive create: existing backups are never overwritten.
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    with os.fdopen(fd, "wb") as file:
+                        file.write(encrypted)
+                        file.flush()
+                        os.fsync(file.fileno())
+                except Exception:
+                    path.unlink(missing_ok=True)
+                    raise
+            else:
+                with path.open("rb") as file:
+                    encrypted = file.read(BACKUP_LIMIT + 1)
+                size = len(BACKUP_MAGIC)
+                if not encrypted.startswith(BACKUP_MAGIC) or not size + 60 <= len(encrypted) <= BACKUP_LIMIT:
+                    raise ValueError("Unsupported or damaged MuIsland Linux backup.")
+                salt, nonce = encrypted[size:size + 32], encrypted[size + 32:size + 44]
+                header = encrypted[:size + 44]
+                key = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600000, 32)
+                try:
+                    body = json.loads(AESGCM(key).decrypt(nonce, encrypted[size + 44:], header))
+                except Exception:
+                    raise ValueError("Wrong password or damaged backup file.") from None
+                self._restore_backup(body)
+        finally:
+            self.s.busy = False
+        return self.s.state()
+
+    def _restore_backup(self, body):
+        from backend import codex_identity
+        if not isinstance(body, dict) or body.get("version") != 1 or not isinstance(body.get("accounts"), list) or not 1 <= len(body["accounts"]) <= 128:
+            raise ValueError(INVALID)
+        settings = copy.deepcopy(self.s.settings)
+        pending, seen, available = {}, set(), None
+        for row in body["accounts"]:
+            if not isinstance(row, dict) or row.get("provider") not in ("claude", "codex") or not isinstance(row.get("name"), str) or not 1 <= len(row["name"].strip()) <= 32 or any(ord(c) < 32 for c in row["name"]):
+                raise ValueError(INVALID)
+            p = row["provider"]
+            if p == "codex":
+                profile, cli = row.get("auth"), None
+                identity = codex_identity(profile)
+            else:
+                if available is None:
+                    available = portable.passwords()
+                profile, cli = portable.import_claude(row, available=available)
+                identity = profile["config"]["lastKnownAccountUuid"]
+            if (p, identity) in seen:
+                raise ValueError(INVALID)
+            seen.add((p, identity))
+            if any(a.get("identity") == identity for a in settings[p]):
+                continue
+            used = {a["slot"] for a in settings[p]}
+            slot = next((i for i in range(1, 65) if i not in used and not self.s.vault.exists(self.s.snapshot_name(p, i)) and (p != "claude" or not self.s.vault.exists(self.s.cli_name(i)))), None)
+            if slot is None:
+                raise ValueError("No free account slots. Import was cancelled.")
+            settings[p].append(dict(slot=slot, name=row["name"].strip(), identity=identity, sync_id=secrets.token_hex(16), usage=None, draft=False))
+            pending[self.s.snapshot_name(p, slot)] = profile
+            if cli is not None:
+                pending[self.s.cli_name(slot)] = cli
+        # Validate and convert everything before adding files; settings commit last.
+        written = []
+        try:
+            for name, value in pending.items():
+                written.append(name)
+                self.s.vault.write_json(name, value)
+            self.s.vault.write_json("settings.bin", settings)
+        except Exception:
+            for name in written:
+                (self.s.vault.root / name).unlink(missing_ok=True)
+            raise
+        self.s.settings = settings
+        self.s.errors.clear()
+        self.s.next_poll.clear()
+        self.next = 0
+
     def __init__(self, service, defaults, transport=request):
         self.s = service
         self.defaults = copy.deepcopy(defaults)
@@ -122,7 +242,7 @@ class Cloud:
             service.vault, service.settings = vault, settings
 
     def public(self):
-        return {"email": self.session["email"] if self.session else None, "message": self.message, "sync_signins": self.s.settings.get("cloud_sessions", True), "conflict": self.message == CONFLICT}
+        return {"email": self.session["email"] if self.session else None, "message": self.message, "sync_signins": self.s.settings.get("cloud_sessions", True), "sync_browsers": self.s.settings.get("cloud_browser_sessions", True), "conflict": self.message in (CONFLICT, browser_sessions.CONFLICT)}
 
     def _validate_session(self, session):
         if session.get("project") != PROJECT or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", session.get("uid", "")) or len(portable.unb64(session.get("key"))) != 32:
@@ -246,6 +366,21 @@ class Cloud:
                     if vault.exists(old) and not self.s.vault.exists(new):
                         self.s.vault.write(new, vault.read(old))
 
+        # Browser-only cards can have a valid website session without any
+        # saved Desktop/Terminal credentials. Keep those during MuIsland login.
+        for provider in ("claude", "codex"):
+            for row in source[provider]:
+                if row.get("draft") or not valid_id(row.get("sync_id")):
+                    continue
+                target = next((a for a in self.s.settings[provider] if a.get("sync_id") == row["sync_id"]), None)
+                if not target:
+                    continue
+                browser_sessions.capture_open(vault, provider, row["sync_id"])
+                saved_browser = browser_sessions.read(vault, provider, row["sync_id"])
+                if saved_browser and not browser_sessions.read(self.s.vault, provider, target["sync_id"]):
+                    saved_browser.update(base="", pending=True)
+                    self.s.vault.write_json(browser_sessions.name(provider, target["sync_id"]), saved_browser)
+
     def _session_payload(self, header):
         if header is None:
             return 0, []
@@ -358,6 +493,58 @@ class Cloud:
             raise ValueError(notices[0])
         self.s.settings["cloud_sessions_stamp"] = self._stamp()
 
+    def _browser_rows(self):
+        for provider in ("claude", "codex"):
+            for account in self.s.settings[provider]:
+                if not account.get("draft") and valid_id(account.get("sync_id")):
+                    yield provider, account["sync_id"]
+
+    def _browsers_dirty(self):
+        if not self.s.settings.get("cloud_browser_sessions", True):
+            return False
+        return any(row["snapshot"] != row.get("base") for p, identity in self._browser_rows() if (row := browser_sessions.read(self.s.vault, p, identity)))
+
+    def _browser_sync(self, mode):
+        if not self.s.settings.get("cloud_browser_sessions", True):
+            return
+        for provider, identity in self._browser_rows():
+            browser_sessions.capture_open(self.s.vault, provider, identity)
+            local = browser_sessions.read(self.s.vault, provider, identity)
+            tail = f"/chunks/browser_{provider}_{identity}"
+            document = self._document("sessions", tail=tail)
+            remote = None
+            if document:
+                try:
+                    data = document["fields"]["data"]["stringValue"]
+                    if not isinstance(data, str) or len(data) > 120000:
+                        raise ValueError(INVALID)
+                    remote = json.loads(unseal(portable.unb64(self.session["key"]), portable.unb64(data)))
+                    if remote.get("version") != 1 or (remote.get("uid"), remote.get("provider"), remote.get("id")) != (self.session["uid"], provider, identity):
+                        raise ValueError(INVALID)
+                    browser_sessions.normalize(provider, remote["cookies"])
+                    if not valid_id(remote.get("snapshot")):
+                        raise ValueError(INVALID)
+                except (KeyError, TypeError, ValueError):
+                    raise ValueError(INVALID) from None
+            dirty = local and local["snapshot"] != local.get("base")
+            if local and remote and local["snapshot"] == remote["snapshot"]:
+                browser_sessions.acknowledge(self.s.vault, provider, identity, remote["snapshot"])
+                continue
+            if remote and (not local or mode == "cloud" or not dirty and remote["snapshot"] != local.get("base")):
+                browser_sessions.stage(self.s.vault, provider, identity, remote, force=mode == "cloud")
+                continue
+            if not dirty:
+                continue
+            if remote and local.get("base") != remote["snapshot"] and mode != "device":
+                raise ValueError(browser_sessions.CONFLICT)
+            body = dict(version=1, uid=self.session["uid"], provider=provider, id=identity, snapshot=local["snapshot"], cookies=local["cookies"])
+            data = portable.b64(seal(portable.unb64(self.session["key"]), encode(body)))
+            if len(data) > 120000:
+                raise ValueError("Browser session is too large to sync safely.")
+            condition = "?currentDocument.updateTime=" + urllib.parse.quote(document["updateTime"], safe="") if document else "?currentDocument.exists=false"
+            self._document("sessions", {"fields": {"index": {"integerValue": "0"}, "data": {"stringValue": data}}}, tail + condition)
+            browser_sessions.acknowledge(self.s.vault, provider, identity, local["snapshot"])
+
     def sync(self, mode="auto", full=True):
         self._renew()
         self._exchange(mode)
@@ -366,6 +553,11 @@ class Cloud:
             self._sessions(full)
         except Exception as error:
             self.message = str(error) if isinstance(error, ValueError) else "Saved sign-in sync unavailable. Local files were kept."
+            self.next = time.monotonic() + 60
+        try:
+            self._browser_sync(mode)
+        except Exception as error:
+            self.message = str(error) if isinstance(error, ValueError) else browser_sessions.ERROR
             self.next = time.monotonic() + 60
         self.s.persist()
         self._remember()
@@ -435,6 +627,11 @@ class Cloud:
                 self.s.persist()
                 if self.session and self.s.settings["cloud_sessions"]:
                     self.sync()
+            elif action == "member_sync_browsers":
+                self.s.settings["cloud_browser_sessions"] = bool(data.get("enabled"))
+                self.s.persist()
+                if self.session and self.s.settings["cloud_browser_sessions"]:
+                    self.sync()
             elif action == "member_sync" and self.session:
                 mode = data.get("mode", "auto")
                 if mode not in ("auto", "cloud", "device"):
@@ -458,8 +655,8 @@ class Cloud:
         self.next = time.monotonic() + 5
         prepare(self.s.settings)
         full = time.monotonic() - self.remote_at >= 300
-        changed = snapshot(self.s.settings) != self.s.settings.get("cloud_base") or (self.s.settings.get("cloud_sessions", True) and self._stamp() != self.s.settings.get("cloud_sessions_stamp"))
-        if not (full or changed) or self.message == CONFLICT:
+        changed = snapshot(self.s.settings) != self.s.settings.get("cloud_base") or (self.s.settings.get("cloud_sessions", True) and self._stamp() != self.s.settings.get("cloud_sessions_stamp")) or self._browsers_dirty()
+        if not (full or changed) or self.message in (CONFLICT, browser_sessions.CONFLICT):
             return
         with self.s.lock:
             if self.s.busy:

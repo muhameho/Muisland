@@ -12,6 +12,8 @@ files = {
     "muisland": "linux/launcher.py",
     "app.py": "linux/app.py",
     "backend.py": "linux/backend.py",
+    "browser_profiles.py": "linux/browser_profiles.py",
+    "browser_sessions.py": "linux/browser_sessions.py",
     "codex_desktop.py": "linux/codex_desktop.py",
     "cloud_portable.py": "linux/cloud_portable.py",
     "cloud_sync.py": "linux/cloud_sync.py",

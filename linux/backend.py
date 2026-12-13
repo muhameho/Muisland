@@ -9,6 +9,7 @@ except ImportError:
 from pathlib import Path, PurePosixPath
 import codex_desktop
 import cloud_sync
+import browser_profiles
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives import padding
@@ -1317,6 +1318,7 @@ class Service:
         self.claude_seen = (None, 0)
         self.settings = {
             "provider": "claude",
+            "cloud_browser_sessions": True,
             "theme": THEME_DEFAULT,
             "menu_scale": 1.0,
             "float_scale": 1.0,
@@ -1335,6 +1337,8 @@ class Service:
             "cli_switch": True,
             "claude_switch_target": "both",
             "codex_switch_target": "both",
+            "claude_switch_browser": False,
+            "codex_switch_browser": False,
             "reopen_codex": False,
             "share_sessions": True,
             "tray": True,
@@ -1362,7 +1366,7 @@ class Service:
             self.settings.pop(obsolete, None)
         for provider in ("claude", "codex"):
             key = provider + "_switch_target"
-            if self.settings.get(key) not in ("terminal", "desktop", "both"):
+            if self.settings.get(key) not in ("terminal", "desktop", "both", "browser"):
                 self.settings[key] = "both"
         if not preview:
             for provider in ("claude", "codex"):
@@ -1422,6 +1426,10 @@ class Service:
 
     def switches_desktop(self, provider=None):
         return self.switch_target(provider) in ("desktop", "both")
+
+    def switches_browser(self, provider=None):
+        provider = provider or self.settings["provider"]
+        return self.switch_target(provider) == "browser" or self.settings.get(provider + "_switch_browser", False)
 
     def codex_current_home(self):
         if self.switches_desktop("codex") and (codex_desktop.home() / ".muisland-ready").is_file() and codex_desktop.isolated_or_closed():
@@ -1893,6 +1901,8 @@ class Service:
 
     def handle(self, action, data=None):
         data = data or {}
+        if action in ("backup_export", "backup_import"):
+            return self.cloud.backup(action, data)
         if action.startswith("member_"):
             return self.cloud.action(action, data)
         if action == "open_codex_desktop":
@@ -2015,8 +2025,8 @@ class Service:
                 for key, allowed in (
                     ("language", ("auto", "en", "ar")),
                     ("circle_metric", ("session", "weekly", "max")),
-                    ("claude_switch_target", ("terminal", "desktop", "both")),
-                    ("codex_switch_target", ("terminal", "desktop", "both")),
+                    ("claude_switch_target", ("terminal", "desktop", "both", "browser")),
+                    ("codex_switch_target", ("terminal", "desktop", "both", "browser")),
                 ):
                     if key in data:
                         if data[key] not in allowed:
@@ -2026,7 +2036,7 @@ class Service:
                     self.settings["claude_switch_target"] = "both" if data["cli_switch"] else "desktop"
                 if "claude_switch_target" in data:
                     self.settings["cli_switch"] = self.switches_terminal("claude")
-                for key in ("reopen_codex", "share_sessions"):
+                for key in ("reopen_codex", "share_sessions", "claude_switch_browser", "codex_switch_browser"):
                     if key in data:
                         self.settings[key] = bool(data[key])
                 if any(
@@ -2055,8 +2065,18 @@ class Service:
                 )
                 return self.state()
             row = next((a for a in rows if a["slot"] == int(data.get("slot", 0))), None)
-            if action in ("rename", "remove", "save", "switch") and not row:
+            if action in ("rename", "remove", "save", "switch", "open_browser") and not row:
                 raise ValueError("Account slot not found")
+            if action == "open_browser":
+                if row.get("draft"):
+                    raise ValueError("Save this account before opening its browser profile.")
+                if data.get("provider", p) != p:
+                    raise ValueError("The selected provider changed. Review the operation again.")
+                if not self.preview:
+                    cloud_sync.prepare(self.settings)
+                    self.persist()
+                    browser_profiles.open_account(self.vault.root, p, row["sync_id"], session_vault=self.vault if self.settings.get("cloud_browser_sessions", True) else None)
+                return self.state()
             if action == "rename":
                 name = str(data.get("name", "")).strip()
                 if not name or len(name) > 32 or any(ord(c) < 32 for c in name):
@@ -2076,10 +2096,19 @@ class Service:
                 raise ValueError("Unknown operation")
             if not data.get("confirmed"):
                 raise ValueError("Confirm the operation before continuing")
+            if action == "switch" and self.switch_target() == "browser":
+                return self.handle("open_browser", data)
+            if action == "save" and self.switch_target() == "browser":
+                row["draft"] = False
+                cloud_sync.prepare(self.settings)
+                self.persist()
+                return self.handle("open_browser", data)
             if (
                 action == "switch"
                 and self.account_is_current(p, row)
             ):
+                if self.switches_browser(p):
+                    return self.handle("open_browser", data)
                 return self.state()
             self.busy = True
         notice = ""
@@ -2273,6 +2302,13 @@ class Service:
                 finally:
                     if was_running or action == "save":
                         launch_claude(executable)
+            if action == "switch" and self.switches_browser(p):
+                cloud_sync.prepare(self.settings)
+                self.persist()
+                try:
+                    browser_profiles.open_account(self.vault.root, p, row["sync_id"], session_vault=self.vault if self.settings.get("cloud_browser_sessions", True) else None)
+                except Exception:
+                    notice = "Switched, but browser could not open. Use Open in browser to retry."
             self.persist()
             if action == "save":
                 key = (p, row["slot"])

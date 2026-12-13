@@ -1677,6 +1677,27 @@
 
       // ---------------------------------------------------------------- state
       Object.assign(AR, {
+        "Browser only": "المتصفح فقط",
+        "Open browser when switching": "فتح المتصفح عند التبديل",
+        "Uses the selected account's separate browser profile": "يفتح بروفايل المتصفح المستقل للحساب المختار",
+        "Switching: Browser only": "التبديل: المتصفح فقط",
+        "Switching: Terminal and Browser": "التبديل: الطرفية والمتصفح",
+        "Switching: Desktop and Browser": "التبديل: سطح المكتب والمتصفح",
+        "Switching: Desktop, Terminal and Browser": "التبديل: سطح المكتب والطرفية والمتصفح",
+        "The browser profile will open too.": "سيتم فتح بروفايل المتصفح أيضًا.",
+        "Open only this account's browser profile. Desktop and Terminal keep their current accounts.": "افتح بروفايل المتصفح لهذا الحساب فقط. يظل سطح المكتب والطرفية على حساباتهما الحالية.",
+        "Browser opened": "تم فتح المتصفح",
+        "Sync browser sessions between my PCs": "مزامنة جلسات المتصفح بين أجهزتي",
+        "Claude and ChatGPT · encrypted before upload": "Claude وChatGPT · تُشفّر قبل الرفع",
+        "Browser sessions changed on both devices. Choose which copy to keep.": "تغيّرت جلسات المتصفح على الجهازين. اختر النسخة التي تريد الاحتفاظ بها.",
+        "Open in browser": "فتح في المتصفح",
+        "Browser opened · sign in on first use": "تم فتح المتصفح · سجّل دخول الموقع في أول استخدام",
+        "A separate browser profile for this account. Valid website sessions sync encrypted when you sign in to MuIsland.": "ملف متصفح مستقل لهذا الحساب. تتم مزامنة جلسات الموقع الصالحة مشفرة عند تسجيل الدخول إلى MuIsland.",
+        "ACCOUNT BACKUP": "نسخ احتياطي للحسابات",
+        "Export encrypted backup": "تصدير نسخة احتياطية مشفرة",
+        "Import backup": "استيراد نسخة احتياطية",
+        "Account backup finished": "اكتملت عملية النسخ الاحتياطي",
+        "Backups are encrypted with a separate password. Import adds accounts without removing existing ones. Sync starts automatically when you sign in.": "النسخة مشفرة بكلمة سر منفصلة. الاستيراد يضيف الحسابات ويحافظ على الموجودة. تبدأ المزامنة تلقائيًا عند تسجيل الدخول.",
         "MuIsland account": "حساب MuIsland", "Sign in or create an account": "تسجيل الدخول أو إنشاء حساب",
         "Email": "البريد الإلكتروني", "Password": "كلمة المرور", "At least 8 characters": "٨ أحرف على الأقل",
         "Show password": "إظهار كلمة المرور", "Hide password": "إخفاء كلمة المرور", "Sign in": "تسجيل الدخول",
@@ -1931,12 +1952,12 @@
         let list = data.accounts
           .map((a) => {
             const [st, cls] = statusOf(a);
-            return `<article class="card ${a.active ? "active" : ""}" data-key="acct-${a.slot}" data-switch="${a.slot}" tabindex="0"><div class="card-top">${avatarHTML(a)}<div class="who"><b class="ellipsis">${esc(a.name)}</b><small class="ellipsis ${cls}">${esc(st)}</small></div><button class="mini" data-save="${a.slot}">${tr("Save")}</button><button class="mini muted" data-edit="${a.slot}" aria-label="${esc(tr("Account options"))}">${ICON.dots}</button></div><div class="quotas">${quotaHTML(L.s, a.usage?.session, "c" + a.slot + "s")}${quotaHTML(L.w, a.usage?.weekly, "c" + a.slot + "w")}</div>${a.error ? `<div class="err">${esc(a.error)}</div>` : ""}</article>`;
+            return `<article class="card ${a.active ? "active" : ""}" data-key="acct-${a.slot}" data-switch="${a.slot}" tabindex="0"><div class="card-top">${avatarHTML(a)}<div class="who"><b class="ellipsis">${esc(a.name)}</b><small class="ellipsis ${cls}">${esc(st)}</small></div><button class="mini" data-save="${a.slot}">${tr("Save")}</button><button class="mini muted" data-edit="${a.slot}" aria-label="${esc(tr("Account options"))}">${ICON.dots}</button></div><div class="quotas">${quotaHTML(L.s, a.usage?.session, "c" + a.slot + "s")}${quotaHTML(L.w, a.usage?.weekly, "c" + a.slot + "w")}</div>${a.error ? `<div class="err">${esc(a.error)}</div>` : ""}${!a.draft ? `<button class="btn wide" style="margin-top:12px" data-browser="${a.slot}" ${data.busy ? "disabled" : ""}>${tr("Open in browser")}</button>` : ""}</article>`;
           })
           .join("");
         if (!data.accounts.length)
           list = `<div class="empty"><div class="orb-art">${emptyArt()}</div><h2>${tr("Your island starts here.")}</h2><p>${tr("Add an account, then save its sign-in.")}</p><button class="btn primary" data-add>${ICON.plus}${tr("Add account")}</button></div>`;
-        const targetLabel = {terminal: "Switching: Terminal only", desktop: "Switching: Desktop only", both: "Switching: Desktop and Terminal"}[switchTarget()];
+        const targetLabel = (S()[data.provider + "_switch_browser"] && switchTarget() !== "browser" ? {terminal: "Switching: Terminal and Browser", desktop: "Switching: Desktop and Browser", both: "Switching: Desktop, Terminal and Browser"} : {terminal: "Switching: Terminal only", desktop: "Switching: Desktop only", both: "Switching: Desktop and Terminal", browser: "Switching: Browser only"})[switchTarget()];
         const extra = data.accounts.length ? `<p class="hint">${tr(targetLabel)}</p>` : "";
         return `${head(tr("Accounts"), false, `<button class="btn" data-add style="height:40px">${ICON.plus}${tr("Add")}</button>`)}<div class="scroll" data-key="scroll-home-${data.provider}">${handoffHTML(true)}<div class="stagger">${list}</div>${extra}</div>`;
       }
@@ -1992,6 +2013,7 @@
           const member = data.member || {}, disabled = data.busy || memberForm.busy ? "disabled" : "";
           if (member.email) {
             h += `<p dir="ltr">${esc(member.email)}</p><p class="hint">${esc(tr(member.message || "Up to date"))}</p>`;
+            h += `<div class="row"><div class="lbl"><b>${tr("Sync browser sessions between my PCs")}</b><small>${tr("Claude and ChatGPT · encrypted before upload")}</small></div><button class="tog ${member.sync_browsers ? "on" : ""}" role="switch" aria-checked="${!!member.sync_browsers}" data-member="member_sync_browsers" ${disabled}></button></div>`;
             h += `<div class="row"><div class="lbl"><b>${tr("Sync saved sign-ins between my PCs")}</b><small>${tr("Windows and Linux · encrypted before upload")}</small></div><button class="tog ${member.sync_signins ? "on" : ""}" role="switch" aria-checked="${!!member.sync_signins}" data-member="member_sync_signins" ${disabled}></button></div>`;
             h += `<button class="btn wide" data-member="member_sync" ${disabled}>${tr("Sync now")}</button>`;
             if (member.conflict) h += `<div class="member-actions"><button class="btn" data-member="member_sync" data-mode="device">${tr("Keep this device")}</button><button class="btn" data-member="member_sync" data-mode="cloud">${tr("Keep cloud version")}</button></div>`;
@@ -2029,12 +2051,15 @@
           h += `<div class="row"><div class="lbl"><b>${tr("Keyboard shortcut")}</b><small>${tr(data.desktop?.hotkey_supported === false ? "Global shortcuts depend on your desktop. Bind muisland --show in your desktop settings." : "Ctrl + Alt + M opens Muisland")}</small></div>${toggle("hotkey")}</div>`;
           h += `<div class="row"><div class="lbl"><b>${tr("Remove animations")}</b><small>${tr("Changes appear instantly")}</small></div>${toggle("reduced_motion")}</div>`;
           h += `<div class="sec">${tr("ACCOUNT SWITCHING")}</div>`;
-          for (const provider of ["claude", "codex"])
-            h += `<div class="row col switch-target"><div class="lbl"><b>${provider === "claude" ? "Claude" : "Codex"}</b></div>${seg(provider + "_switch_target", [["terminal", tr("Terminal only")], ["desktop", tr("Desktop only")], ["both", tr("Both")]], switchTarget(provider))}</div>`;
+          for (const provider of ["claude", "codex"]) {
+            h += `<div class="row col switch-target"><div class="lbl"><b>${provider === "claude" ? "Claude" : "Codex"}</b></div>${seg(provider + "_switch_target", [["terminal", tr("Terminal only")], ["desktop", tr("Desktop only")], ["both", tr("Both")], ["browser", tr("Browser only")]], switchTarget(provider))}</div>`;
+            if (switchTarget(provider) !== "browser") h += `<div class="row"><div class="lbl"><b>${tr("Open browser when switching")}</b><small>${tr("Uses the selected account's separate browser profile")}</small></div>${toggle(provider + "_switch_browser")}</div>`;
+          }
           h += `<p class="hint">${tr("Use Open Codex Desktop here or the Codex Desktop (Muisland) shortcut to keep Desktop and Terminal sign-ins separate.")}</p>`;
           h += `<button class="btn wide" data-open-codex ${data.busy ? "disabled" : ""}>${tr("Open Codex Desktop")}</button>`;
 
         } else {
+          h += `<div class="sec">${tr("ACCOUNT BACKUP")}</div><button class="btn wide" data-backup="backup_export" ${data.busy ? "disabled" : ""}>${tr("Export encrypted backup")}</button><button class="btn wide" data-backup="backup_import" ${data.busy ? "disabled" : ""}>${tr("Import backup")}</button><p class="hint">${tr("Backups are encrypted with a separate password. Import adds accounts without removing existing ones. Sync starts automatically when you sign in.")}</p>`;
           if (data.provider === "claude") {
             h += `<div class="sec">${tr("SESSIONS")}</div><div class="row"><div class="lbl"><b>${tr("Show Code sessions in every account")}</b><small>${tr("Copies the Code tab's sessions when you switch")}</small></div>${toggle("share_sessions")}</div>`;
             h += `<div class="sec">${tr("LOCAL DATA")}</div>`;
@@ -2050,7 +2075,7 @@
         const a = data.accounts.find((x) => x.slot === editing);
         if (!a) return null;
         const L = labels();
-        return `${head(tr("Account details"), true)}<div class="scroll"><input id="accountName" class="field" maxlength="32" value="${esc(a.name)}" aria-label="${esc(tr("Name"))}" spellcheck="false"><div class="field-note">${tr(a.draft ? "Temporary until a successful Save account" : "Name · up to 32 characters")}</div><div class="card"><div class="quotas" style="margin-top:0">${quotaHTML(L.s, a.usage?.session, "e" + a.slot + "s")}${quotaHTML(L.w, a.usage?.weekly, "e" + a.slot + "w")}</div></div><p class="hint">${tr(a.draft ? "Leaving without saving discards this draft." : "Your sign-in stays on this computer.")}</p><button class="btn wide danger" data-remove="${a.slot}">${tr(a.draft ? "Discard draft" : "Remove account")}</button></div><div class="actions"><button class="btn" data-back>${tr("Cancel")}</button><button class="btn primary" data-name>${tr(a.draft ? "Save account" : "Save name")}</button></div>`;
+        return `${head(tr("Account details"), true)}<div class="scroll"><input id="accountName" class="field" maxlength="32" value="${esc(a.name)}" aria-label="${esc(tr("Name"))}" spellcheck="false"><div class="field-note">${tr(a.draft ? "Temporary until a successful Save account" : "Name · up to 32 characters")}</div><div class="card"><div class="quotas" style="margin-top:0">${quotaHTML(L.s, a.usage?.session, "e" + a.slot + "s")}${quotaHTML(L.w, a.usage?.weekly, "e" + a.slot + "w")}</div></div><p class="hint">${tr(a.draft ? "Leaving without saving discards this draft." : "Your sign-in stays on this computer.")}</p>${!a.draft ? `<button class="btn wide" data-browser="${a.slot}" ${data.busy ? "disabled" : ""}>${tr("Open in browser")}</button><p class="hint">${tr("A separate browser profile for this account. Valid website sessions sync encrypted when you sign in to MuIsland.")}</p>` : ""}<button class="btn wide danger" data-remove="${a.slot}">${tr(a.draft ? "Discard draft" : "Remove account")}</button></div><div class="actions"><button class="btn" data-back>${tr("Cancel")}</button><button class="btn primary" data-name>${tr(a.draft ? "Save account" : "Save name")}</button></div>`;
       }
       function confirmPage() {
         const a = data.accounts.find((x) => x.slot === pending?.slot);
@@ -2072,6 +2097,7 @@
         }[act];
         let copy;
         if (act === "open_codex_desktop") copy = tr("Codex Desktop will quit from the tray and reopen with its own sign-in home. Terminal keeps its account. Running Desktop tasks may stop.");
+        else if (act === "switch" && target === "browser") copy = tr("Open only this account's browser profile. Desktop and Terminal keep their current accounts.");
         else if (act === "switch" && target === "terminal") copy = tr("Switch Terminal only. Desktop stays on its own account. Restart open terminal sessions to reload the sign-in.");
         else if (act === "switch" && data.provider === "codex") copy = tr(target === "desktop" ? "Switch Codex Desktop only. It will quit from the tray and reopen with its separate sign-in. Terminal keeps its account. Running tasks may stop." : "Switch both Codex Desktop and Terminal. Desktop will quit from the tray and reopen. Restart open terminal sessions. Running tasks may stop.");
         else if (act === "switch") copy = tr(target === "desktop" ? "Switch Claude Desktop only. It will close and reopen. Terminal keeps its account. Running tasks may stop." : "Switch both Claude Desktop and Terminal. Desktop will close and reopen. Restart open terminal sessions. Running tasks may stop.");
@@ -2085,6 +2111,7 @@
           copy += " " + tr("{n} terminal Claude Code sessions will close and reopen in the same folders with claude --continue.", { n: num(data.cli_sessions) });
         const handoff = act === "switch" && data.provider === "claude" && target !== "terminal" ? handoffHTML(false) : "";
         const remember = act === "switch" && data.provider === "codex" && target !== "terminal" ? `<div class="row"><div class="lbl"><b>${tr("Remember for future one-click switches")}</b></div>${toggle("reopen_codex")}</div>` : "";
+        if (act === "switch" && target !== "browser" && S()[data.provider + "_switch_browser"]) copy += " " + tr("The browser profile will open too.");
         const icon = { save: ICON.save, switch: ICON.swap, remove: ICON.trash, rollback: ICON.restore, recover: ICON.restore, quit: ICON.power }[act] || ICON.info;
         const tone = act === "remove" || act === "quit" ? "danger" : "";
         return `<div class="dialog"><div class="badge ${tone}">${icon}</div><h2>${tr(title)}</h2>${a ? `<p class="name">${esc(a.name)}</p>` : `<p class="name"></p>`}<p class="copy">${esc(copy)}</p>${remember}${handoff}</div><div class="actions"><button class="btn" data-cancel>${tr("Cancel")}</button><button class="btn ${tone === "danger" ? "danger" : "primary"}" data-confirm ${data.busy ? "disabled" : ""}>${tr(act === "quit" ? "Quit" : act === "open_codex_desktop" ? "Close & separate" : "Confirm")}</button></div>`;
@@ -2336,8 +2363,13 @@
             } catch (error) { memberForm.error = error.message; }
             finally { payload.password = ""; memberForm.password = ""; memberForm.show = false; memberForm.busy = false; render(); }
           } else {
-            await command(d.member, d.member === "member_sync_signins" ? { enabled: !data.member?.sync_signins } : { mode: d.mode || "auto" });
+            await command(d.member, d.member === "member_sync_signins" ? { enabled: !data.member?.sync_signins } : d.member === "member_sync_browsers" ? { enabled: !data.member?.sync_browsers } : { mode: d.mode || "auto" });
           }
+          return;
+        }
+        if (d.backup) {
+          const result = await command(d.backup);
+          if (result && !result.backup_cancelled) showNotice(tr("Account backup finished"));
           return;
         }
         if (d.handoff) {
@@ -2379,12 +2411,21 @@
           editing = data.accounts.at(-1).slot;
           return go("edit");
         }
+        if (d.browser) {
+          const result = await command("open_browser", {slot: +d.browser, provider: data.provider});
+          if (result) showNotice(tr(result.preview ? "Preview complete · no account changes" : "Browser opened"));
+          return;
+        }
         if (d.edit) return ((editing = +d.edit), go("edit"));
         if (d.save) return confirmAction("save", +d.save);
         if (d.switch) {
           const a = data.accounts.find((x) => x.slot === +d.switch);
           if (!a) return;
-          if (a.active && !a.switch_needed) return showNotice(tr("{name} is already logged into {app}. No sign-in was changed.", { name: a.name, app: data.provider === "codex" ? "Codex" : "Claude" }));
+          if (switchTarget() === "browser") {
+            await command("switch", {slot: a.slot, provider: data.provider, confirmed: true});
+            return;
+          }
+          if (a.active && !a.switch_needed && !S()[data.provider + "_switch_browser"]) return showNotice(tr("{name} is already logged into {app}. No sign-in was changed.", { name: a.name, app: data.provider === "codex" ? "Codex" : "Claude" }));
           if (!a.saved) return showNotice(tr("Save this account before switching to it."));
           if (data.provider === "codex" && switchTarget() !== "terminal" && S().reopen_codex) {
             const result = await command("switch", {slot: a.slot, confirmed: true});

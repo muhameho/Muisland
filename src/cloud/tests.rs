@@ -46,6 +46,42 @@ fn example() -> Session {
 }
 
 #[test]
+fn browser_sessions_use_shared_encrypted_wire_and_stage_without_overwriting_local_login() {
+    let fixture: Value = serde_json::from_str(include_str!("../../tests/fixtures/browser-session-v1.json")).unwrap();
+    let root = std::env::temp_dir().join(format!("muisland-browser-wire-{}", crypto::id().unwrap()));
+    profiles::select_workspace(Some(root.clone()));
+    let mut settings = Settings::default();
+    settings.select_provider(1);
+    settings.accounts = vec![accounts::Account { slot:1, name:"Browser fixture".into(), draft:false, sync_id:"a".repeat(32), usage:None }];
+    settings.other_accounts.clear();
+    let mut document = json!({"updateTime":"2026-12-13T00:00:00Z","fields":{"index":{"integerValue":"0"},"data":{"stringValue":fixture["encoded"]}}});
+    let mut wire = |_: &str, _: &str, body: Value| {
+        if !body.is_null() { document = body; }
+        Ok(document.clone())
+    };
+    browser::sync(&example(), &settings, Mode::Auto, &mut wire).unwrap();
+    let cached = crate::browser_session::read(1, &"a".repeat(32)).unwrap().unwrap();
+    assert_eq!(cached["pending"], true);
+    assert_eq!(cached["cookies"], fixture["body"]["cookies"]);
+    let encrypted = fs::read(root.join("browser/codex").join(format!("{}.bin", "a".repeat(32)))).unwrap();
+    assert!(!String::from_utf8_lossy(&encrypted).contains("invented-browser-wire-fixture"));
+    let mut changed = cached.clone();
+    changed["pending"] = json!(false);
+    profiles::write_atomic(&root.join("browser/codex").join(format!("{}.bin", "a".repeat(32))), &profiles::dpapi(changed.to_string().as_bytes(), true).unwrap()).unwrap();
+    let mut cookies = changed["cookies"].clone();
+    cookies[0]["value"] = json!("invented-new-browser-token");
+    crate::browser_session::capture(1, &"a".repeat(32), &cookies).unwrap();
+    browser::sync(&example(), &settings, Mode::Auto, &mut wire).unwrap();
+    assert!(!document.to_string().contains("invented-new-browser-token"));
+    let plain = crypto::unseal(&example().key, &crypto::unbase64(document["fields"]["data"]["stringValue"].as_str().unwrap()).unwrap()).unwrap();
+    let decoded: Value = serde_json::from_slice(&plain).unwrap();
+    assert_eq!(decoded["cookies"][0]["value"], "invented-new-browser-token");
+    profiles::select_workspace(None);
+    assert!(root.file_name().unwrap().to_string_lossy().starts_with("muisland-browser-wire-"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn cloud_record_authenticates_the_owner_revision_and_contents() {
     let session = example();
     let data = json!({"label":"private","v":1});

@@ -7,12 +7,14 @@ import os
 import sqlite3
 import tempfile
 import unittest
+import urllib.parse
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 import backend
 import cloud_sync as cloud
 import cloud_portable as portable
+import browser_sessions
 
 
 class Server:
@@ -32,15 +34,23 @@ class Server:
             return dict(localId=self.uid, idToken="invented-access", refreshToken="invented-refresh", expiresIn="3600")
         if host == "securetoken.googleapis.com":
             return dict(user_id=self.uid, id_token="new-invented-access", refresh_token="new-invented-refresh", expires_in="3600")
-        key = path.split("/documents/", 1)[1]
+        parsed = urllib.parse.urlsplit(path)
+        key = parsed.path.split("/documents/", 1)[1]
+        conditions = urllib.parse.parse_qs(parsed.query)
         if body is None:
             return copy.deepcopy(self.documents.get(key))
+        if conditions.get("currentDocument.exists") == ["false"] and key in self.documents:
+            raise ValueError("concurrent write rejected")
+        if "currentDocument.updateTime" in conditions and self.documents.get(key, {}).get("updateTime") != conditions["currentDocument.updateTime"][0]:
+            raise ValueError("concurrent write rejected")
         if "/chunks/" not in key:
             previous = self.documents.get(key, {}).get("fields", {}).get("revision", {}).get("integerValue", "0")
             if int(body["fields"]["revision"]["integerValue"]) != int(previous) + 1:
                 raise ValueError("concurrent write rejected")
         self.documents[key] = copy.deepcopy(body)
-        return copy.deepcopy(body)
+        self.documents[key]["updateTime"] = str(getattr(self, "clock", 0) + 1)
+        self.clock = int(self.documents[key]["updateTime"])
+        return copy.deepcopy(self.documents[key])
 
 
 class CloudTests(unittest.TestCase):
@@ -104,6 +114,119 @@ class CloudTests(unittest.TestCase):
         self.assertIn("sendOobCode", self.server.auth_requests[-1][0])
         with self.assertRaises(ValueError):
             s.handle("member_login", dict(email="someone@example.com", password="1234567"))
+
+    def test_browser_sessions_travel_encrypted_and_stage_during_login(self):
+        first = self.service("browser-first")
+        self.saved_codex(first)
+        self.sign_in(first)
+        cookies = [dict(name="__Secure-next-auth.session-token", value="invented-browser-token", domain=".chatgpt.com", path="/", secure=True, httpOnly=True)]
+        browser_sessions.capture(first.vault, "codex", "a" * 32, cookies)
+        first.handle("member_sync")
+        self.assertNotIn("invented-browser-token", json.dumps(self.server.documents))
+        self.assertNotIn("invented-browser-token", json.dumps(first.state()))
+        second = self.service("browser-second")
+        self.sign_in(second)
+        restored = browser_sessions.read(second.vault, "codex", "a" * 32)
+        self.assertTrue(restored["pending"])
+        self.assertEqual(restored["cookies"], cookies)
+        self.assertEqual(restored["base"], restored["snapshot"])
+        self.assertNotIn(b"invented-browser-token", (second.vault.root / browser_sessions.name("codex", "a" * 32)).read_bytes())
+
+    def test_browser_wire_fixture_is_shared_with_windows(self):
+        fixture = json.loads((Path(__file__).resolve().parent.parent / "tests/fixtures/browser-session-v1.json").read_text())
+        value = json.loads(cloud.unseal(bytes(fixture["key"]), portable.unb64(fixture["encoded"])))
+        self.assertEqual(value, fixture["body"])
+        s = self.service("browser-wire")
+        browser_sessions.stage(s.vault, "codex", value["id"], value)
+        self.assertEqual(browser_sessions.read(s.vault, "codex", value["id"])["cookies"], value["cookies"])
+
+    def test_login_keeps_guest_browser_only_sessions_without_desktop_signins(self):
+        service = self.service("guest-browser-only")
+        service.settings["codex"] = [dict(slot=1, name="Web", sync_id="a" * 32, draft=False)]
+        browser_sessions.capture(service.vault, "codex", "a" * 32, [dict(name="__Secure-next-auth.session-token", value="invented-guest-browser-token", domain=".chatgpt.com", path="/", secure=True, httpOnly=True)])
+        service.persist()
+        original = service.vault
+        self.sign_in(service)
+        restored = browser_sessions.read(service.vault, "codex", "a" * 32)
+        self.assertTrue(restored["pending"])
+        self.assertTrue(browser_sessions.read(original, "codex", "a" * 32))
+        self.assertTrue(any("/browser_codex_" in key for key in self.server.documents))
+
+    def test_browser_conflicts_do_not_overwrite_either_device(self):
+        first, second = self.service("browser-a"), self.service("browser-b")
+        self.saved_codex(first)
+        self.sign_in(first)
+        cookie = lambda value: [dict(name="__Secure-next-auth.session-token", value=value, domain=".chatgpt.com", path="/", secure=True, httpOnly=True)]
+        browser_sessions.capture(first.vault, "codex", "a" * 32, cookie("initial-fixture"))
+        first.handle("member_sync")
+        self.sign_in(second)
+        row = browser_sessions.read(second.vault, "codex", "a" * 32)
+        row["pending"] = False
+        second.vault.write_json(browser_sessions.name("codex", "a" * 32), row)
+        browser_sessions.capture(first.vault, "codex", "a" * 32, cookie("first-edit"))
+        browser_sessions.capture(second.vault, "codex", "a" * 32, cookie("second-edit"))
+        first.handle("member_sync")
+        second.handle("member_sync")
+        self.assertEqual(second.cloud.message, browser_sessions.CONFLICT)
+        self.assertEqual(browser_sessions.read(second.vault, "codex", "a" * 32)["cookies"], cookie("second-edit"))
+        second.handle("member_sync", {"mode": "cloud"})
+        self.assertEqual(browser_sessions.read(second.vault, "codex", "a" * 32)["cookies"], cookie("first-edit"))
+
+    def test_browser_sync_toggle_does_not_upload_or_restore_cookies(self):
+        first = self.service("browser-off")
+        self.saved_codex(first)
+        self.sign_in(first)
+        first.settings["cloud_browser_sessions"] = False
+        browser_sessions.capture(first.vault, "codex", "a" * 32, [dict(name="__Secure-next-auth.session-token", value="invented-private-browser-token", domain=".chatgpt.com", path="/", secure=True, httpOnly=True)])
+        first.handle("member_sync")
+        self.assertFalse(any("/browser_" in key for key in self.server.documents))
+
+    def test_offline_backup_is_encrypted_merges_and_rejects_damage_before_writing(self):
+        first, second = self.service("backup-source"), self.service("backup-target")
+        self.saved_codex(first)
+        self.sign_in(first)
+        first.network = False
+        path = self.root / "accounts.muisland"
+        args = dict(path=str(path), password="12345678")
+        first.handle("backup_export", args)
+        encrypted = path.read_bytes()
+        for secret in (b"invented-provider-token", b"invented-refresh", b"invented-access", b"12345678"):
+            self.assertNotIn(secret, encrypted)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        before = second.vault.read("settings.bin") if second.vault.exists("settings.bin") else None
+        with self.assertRaisesRegex(ValueError, "Wrong password"):
+            second.handle("backup_import", dict(args, password="wrong-password"))
+        self.assertEqual(second.vault.read("settings.bin") if second.vault.exists("settings.bin") else None, before)
+        damaged = self.root / "damaged.muisland"
+        damaged.write_bytes(encrypted[:-1] + bytes([encrypted[-1] ^ 1]))
+        with self.assertRaisesRegex(ValueError, "damaged"):
+            second.handle("backup_import", dict(args, path=str(damaged)))
+        with self.assertRaises(FileExistsError):
+            first.handle("backup_export", args)
+        second.settings["codex"] = [dict(slot=1, name="Existing", identity="another-account", draft=False)]
+        second.vault.write_json("codex/account-1.bin", {"tokens": {"account_id": "another-account"}})
+        second.handle("backup_import", args)
+        self.assertEqual([a["name"] for a in second.settings["codex"]], ["Existing", "Work"])
+        self.assertEqual(second.vault.read_json("codex/account-2.bin")["tokens"]["access_token"], "invented-provider-token")
+        second.handle("backup_import", args)
+        self.assertEqual(len(second.settings["codex"]), 2)
+        self.assertIsNone(second.cloud.session)
+        self.assertFalse(second.busy)
+
+    def test_backup_converts_claude_and_keeps_source_and_existing_accounts(self):
+        first, second = self.service("claude-source"), self.service("claude-target")
+        first.settings["claude"] = [dict(slot=1, name="Claude", identity="claude-example", draft=False)]
+        profile = {"config": {"lastKnownAccountUuid": "claude-example"}, "files": {}}
+        first.vault.write_json("claude/account-1.bin", profile)
+        first.vault.write_json("claude-cli/1.bin", {"oauthAccount": {"accountUuid": "claude-example"}})
+        path = self.root / "claude.muisland"
+        args = dict(path=str(path), password="12345678")
+        with patch.object(portable, "passwords", return_value=[]):
+            first.handle("backup_export", args)
+            second.handle("backup_import", args)
+        self.assertEqual(second.vault.read_json("claude/account-1.bin")["config"], profile["config"])
+        self.assertEqual(second.vault.read_json("claude-cli/1.bin")["oauthAccount"]["accountUuid"], "claude-example")
+        self.assertEqual(first.vault.read_json("claude/account-1.bin"), profile)
 
     def test_same_labels_do_not_merge_different_provider_identities(self):
         first = self.service("first")

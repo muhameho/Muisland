@@ -14,7 +14,7 @@ type C<'a> = Canvas<'a, Action>;
 const PAD: f32 = 16.;
 const CT: f32 = 108.;
 const CB: f32 = PH - 56.;
-const CARD_H: f32 = 124.;
+const CARD_H: f32 = 164.;
 const CARD_GAP: f32 = 10.;
 
 #[derive(Default)]
@@ -1275,13 +1275,18 @@ fn draw_view(c: &mut C, s: &State, m: &mut Mem, view: &View) {
         }
         View::SwitchConfirm(i) => {
             let target = s.settings.switch_target();
-            let body = s.tr(match (s.settings.provider, target) {
+            let mut body = s.tr(match (s.settings.provider, target) {
+                (_, accounts::SwitchTarget::Browser) => "Open only this account's browser profile. Desktop and Terminal keep their current accounts.",
                 (_, accounts::SwitchTarget::Terminal) => "Switch Terminal only. Desktop stays on its own account. Restart open terminal sessions to reload the sign-in.",
                 (1, accounts::SwitchTarget::Desktop) => "Switch Codex Desktop only. It will quit from the tray and reopen with its separate sign-in. Terminal keeps its account. Running tasks may stop.",
                 (1, _) => "Switch both Codex Desktop and Terminal. Desktop will quit from the tray and reopen. Restart open terminal sessions. Running tasks may stop.",
                 (0, accounts::SwitchTarget::Desktop) => "Switch Claude Desktop only. It will close and reopen. Terminal keeps its account. Running tasks may stop.",
                 _ => "Switch both Claude Desktop and Terminal. Desktop will close and reopen. Restart open terminal sessions. Running tasks may stop.",
-            });
+            }).to_string();
+            if s.settings.switch_browser() && target != accounts::SwitchTarget::Browser {
+                body.push(' ');
+                body.push_str(s.tr("The browser profile will open too."));
+            }
             dialog(
                 c,
                 s,
@@ -1289,7 +1294,7 @@ fn draw_view(c: &mut C, s: &State, m: &mut Mem, view: &View) {
                 Icon::Swap,
                 s.theme().accent,
                 s.tr("Switch account?"),
-                body,
+                &body,
                 Some(*i),
             );
             if s.settings.provider == 1 && target.desktop() {
@@ -1822,11 +1827,15 @@ fn home(c: &mut C, s: &State, m: &mut Mem) {
         );
         return;
     }
-    let note = if s.settings.provider == 1 {
-        Some(s.tr(match s.settings.switch_target() {
-            accounts::SwitchTarget::Terminal => "Switching: Terminal only",
-            accounts::SwitchTarget::Desktop => "Switching: Desktop only",
-            accounts::SwitchTarget::Both => "Switching: Desktop and Terminal",
+    let note = if s.settings.provider == 1 || s.settings.switch_browser() {
+        Some(s.tr(match (s.settings.switch_target(), s.settings.switch_browser()) {
+            (accounts::SwitchTarget::Terminal, true) => "Switching: Terminal and Browser",
+            (accounts::SwitchTarget::Desktop, true) => "Switching: Desktop and Browser",
+            (accounts::SwitchTarget::Both, true) => "Switching: Desktop, Terminal and Browser",
+            (accounts::SwitchTarget::Terminal, false) => "Switching: Terminal only",
+            (accounts::SwitchTarget::Desktop, false) => "Switching: Desktop only",
+            (accounts::SwitchTarget::Both, false) => "Switching: Desktop and Terminal",
+            (accounts::SwitchTarget::Browser, _) => "Switching: Browser only",
         }))
     } else {
         None
@@ -1917,6 +1926,7 @@ fn account_card(c: &mut C, s: &State, m: &mut Mem, i: usize, b: R) {
     let h_card = m.hover(s, Action::Switch(i));
     let h_any = h_card
         .max(m.hover(s, Action::Save(i)) * 0.6)
+        .max(m.hover(s, Action::OpenBrowser(i)) * 0.6)
         .max(m.hover(s, Action::Details(i)) * 0.6);
     let lift = 1.5 * h_any;
     let b = r(b.x, b.y - lift, b.w, b.h);
@@ -2047,6 +2057,10 @@ fn account_card(c: &mut C, s: &State, m: &mut Mem, i: usize, b: R) {
         u.and_then(|u| u.weekly.as_ref()),
         false,
     );
+    if !a.draft {
+        button(c, s, m, r(b.x + 14., b.y + 120., b.w - 28., 32.),
+            Action::OpenBrowser(i), s.tr("Open in browser"), Style::Secondary, None);
+    }
 }
 
 fn view_title(c: &mut C, s: &State, m: &mut Mem, title: &str) {
@@ -2183,35 +2197,35 @@ fn details(c: &mut C, s: &State, m: &mut Mem, i: usize, current: bool) {
     .into_iter()
     .enumerate()
     {
-        let card = r(PAD + k as f32 * (cw + 12.), y, cw, 134.);
+        let card = r(PAD + k as f32 * (cw + 12.), y, cw, 110.);
         c.fill(card, 18., t.surface);
         c.stroke(card, 18., 1., t.line.alpha(0.45));
         gauge(
             c,
             s,
             card.cx(),
-            card.y + 46.,
-            30.,
+            card.y + 36.,
+            24.,
             7.,
             w.map(|w| w.used),
             15.,
         );
         c.text(
             label,
-            r(card.x + 8., card.y + 86., card.w - 16., 18.),
+            r(card.x + 8., card.y + 68., card.w - 16., 18.),
             font(12.5, 650),
             t.text,
             Align::Center,
         );
         c.text(
             &reset_label(s, w),
-            r(card.x + 8., card.y + 105., card.w - 16., 16.),
+            r(card.x + 8., card.y + 86., card.w - 16., 16.),
             font(11., 400),
             t.muted,
             Align::Center,
         );
     }
-    y += 146.;
+    y += 122.;
     let info = if s.preview {
         s.tr("Preview · sample values")
     } else if s.settings.provider == 1 {
@@ -2230,6 +2244,10 @@ fn details(c: &mut C, s: &State, m: &mut Mem, i: usize, current: bool) {
         c.paragraph(info, r(PAD, y, PW - 2. * PAD, 40.), font(12., 400), t.muted);
     }
     let by = CB - 48.;
+    if !a.draft {
+        button(c, s, m, r(PAD, by - 54., PW - 2. * PAD, 42.), Action::OpenBrowser(i),
+            s.tr("Open in browser"), Style::Secondary, None);
+    }
     button(
         c,
         s,
@@ -2775,11 +2793,13 @@ fn general_page(
                 s.tr("Both"),
                 Action::SwitchTarget(provider, accounts::SwitchTarget::Both),
             ),
+            (s.tr("Browser only"), Action::SwitchTarget(provider, accounts::SwitchTarget::Browser)),
         ];
         let index = match selected {
             accounts::SwitchTarget::Terminal => 0,
             accounts::SwitchTarget::Desktop => 1,
             accounts::SwitchTarget::Both => 2,
+            accounts::SwitchTarget::Browser => 3,
         };
         segmented(
             c,
@@ -2792,6 +2812,12 @@ fn general_page(
         );
         row(choices[0].1, y, 38., rows);
         y += 54.;
+        if selected != accounts::SwitchTarget::Browser {
+            let h = toggle_row(c, s, m, y, Action::SwitchBrowser(provider), s.tr("Open browser when switching"),
+                Some(s.tr("Uses the selected account's separate browser profile")), if provider == 0 { s.settings.claude_switch_browser } else { s.settings.codex_switch_browser });
+            row(Action::SwitchBrowser(provider), y, h, rows);
+            y += h + 12.;
+        }
     }
     c.paragraph(s.tr("Use Open Codex Desktop here or the Codex Desktop (Muisland) shortcut to keep Desktop and Terminal sign-ins separate."),
         r(PAD, y, PW - 2. * PAD, 62.), font(11.5, 400), s.theme().muted);
@@ -2861,6 +2887,10 @@ fn member_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, r
         );
         row(Action::SyncSignIns, y, h, rows);
         y += h + 10.;
+        let h = toggle_row(c, s, m, y, Action::SyncBrowserSessions,
+            s.tr("Sync browser sessions between my PCs"), Some(s.tr("Claude and ChatGPT · encrypted before upload")), s.settings.cloud_browser_sessions);
+        row(Action::SyncBrowserSessions, y, h, rows);
+        y += h + 10.;
         if !s.network_allowed {
             y += line(c, y, "Sign-in requires network access.", t.muted);
         } else if !member.message.is_empty() {
@@ -2888,7 +2918,7 @@ fn member_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, r
                     ),
                     (Action::SyncNow, "Sync now", Style::Secondary),
                 ]
-            } else if member.message == cloud::CONFLICT {
+            } else if matches!(member.message, cloud::CONFLICT | cloud::BROWSER_CONFLICT) {
                 vec![
                     (Action::KeepCloud, "Keep cloud version", Style::Secondary),
                     (
@@ -3066,49 +3096,20 @@ fn member_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, r
 }
 fn backup_page(c: &mut C, s: &State, m: &mut Mem, mut y: f32, rows: &mut Rows, row: &RowFn) -> f32 {
     let t = s.theme();
-    if s.member.session.is_none() {
-        button(
-            c,
-            s,
-            m,
-            r(PAD, y, PW - 2. * PAD, 42.),
-            Action::AdvancedTransfer,
-            s.tr(if s.advanced_transfer {
-                "Hide manual transfer"
-            } else {
-                "Advanced · Manual transfer"
-            }),
-            Style::Secondary,
-            Some(Icon::Folder),
-        );
-        row(Action::AdvancedTransfer, y, 42., rows);
-        y += 54.;
-        if s.advanced_transfer {
-            for (action, label) in [
-                (Action::ExportAccounts, s.tr("Export accounts")),
-                (Action::ImportAccounts, s.tr("Import accounts")),
-            ] {
-                button(
-                    c,
-                    s,
-                    m,
-                    r(PAD, y, PW - 2. * PAD, 42.),
-                    action,
-                    label,
-                    Style::Secondary,
-                    None,
-                );
-                row(action, y, 42., rows);
-                y += 50.;
-            }
-            y += c.paragraph(
-                s.tr("Choose which accounts to export. Import keeps your existing accounts."),
-                r(PAD + 2., y, PW - 2. * PAD - 4., 60.),
-                font(11.5, 400),
-                t.muted,
-            ) + 18.;
-        }
+    y = section(c, s, y, s.tr("ACCOUNT BACKUP"));
+    for (action, label) in [
+        (Action::ExportAccounts, s.tr("Export encrypted backup")),
+        (Action::ImportAccounts, s.tr("Import backup")),
+    ] {
+        button(c, s, m, r(PAD, y, PW - 2. * PAD, 42.), action, label, Style::Secondary, Some(Icon::Folder));
+        row(action, y, 42., rows);
+        y += 50.;
     }
+    y += c.paragraph(
+        s.tr("Backups are encrypted with a separate password. Import adds accounts without removing existing ones. Sync starts automatically when you sign in."),
+        r(PAD + 2., y, PW - 2. * PAD - 4., 110.),
+        font(11.5, 400), t.muted,
+    ) + 18.;
     if s.settings.provider == 0 {
         y = section(c, s, y, s.tr("SESSIONS"));
         let h = toggle_row(

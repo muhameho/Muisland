@@ -68,6 +68,19 @@ pub fn session_part(uid: &str, index: usize, token: &str, body: Value) -> Result
     }
     document("sessions", uid, &format!("/chunks/{index}"), token, body)
 }
+pub fn browser_session(uid: &str, provider: &str, id: &str, token: &str, mut body: Value) -> Result<Value> {
+    if !matches!(provider, "claude" | "codex") || id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) { return Err(INVALID); }
+    let mut tail = format!("/chunks/browser_{provider}_{id}");
+    if !body.is_null() {
+        let update = body.as_object_mut().ok_or(INVALID)?.remove("_updateTime").unwrap_or(Value::Null);
+        tail.push_str(&match update.as_str() {
+            Some(time) if !time.is_empty() && time.len() < 128 && time.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b':' | b'.' | b'-')) => format!("?currentDocument.updateTime={}", time.replace(':', "%3A")),
+            None => "?currentDocument.exists=false".into(),
+            _ => return Err(INVALID),
+        });
+    }
+    document("sessions", uid, &tail, token, body)
+}
 fn document(collection: &str, uid: &str, tail: &str, token: &str, body: Value) -> Result<Value> {
     if !token_safe(token) || token.is_empty() {
         return Err(EXPIRED);
@@ -173,6 +186,7 @@ fn request(host: &str, method: &str, path: &str, token: &str, body: Value) -> Re
             429 => return Err("Too many attempts. Try again later."),
             404 if method == "GET" => return Ok(Value::Null),
             409 => return Err(RACE),
+            412 if path.contains("/chunks/browser_") => return Err(BROWSER_CONFLICT),
             400..=499 if host == "identitytoolkit.googleapis.com" => return Err(LOGIN),
             403 if method == "PATCH" => return Err(RACE),
             400..=499 => return Err(EXPIRED),

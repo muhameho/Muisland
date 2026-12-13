@@ -95,7 +95,7 @@ public sealed class MuislandTransferOwner : IWin32Window {
     $fileInput.ReadOnly = $true
     $browse = Add-TransferButton 'Browse...' 460 ($fileY + 21) 120
     $passwordY = $fileY + 64
-    $null = Add-TransferLabel $(if ($Exporting) { 'Password (at least 12 characters)' } else { 'Transfer password' }) 20 $passwordY 560 24
+    $null = Add-TransferLabel $(if ($Exporting) { 'Password (at least 8 characters)' } else { 'Transfer password' }) 20 $passwordY 560 24
     $passwordInput = Add-TransferInput ($passwordY + 24) $true
     $passwordInput.MaxLength = 1024
     $confirmInput = $null
@@ -104,6 +104,15 @@ public sealed class MuislandTransferOwner : IWin32Window {
         $confirmInput = Add-TransferInput ($passwordY + 84) $true
         $confirmInput.MaxLength = 1024
     }
+    $showPassword = New-Object Windows.Forms.CheckBox
+    $showPassword.Text = Transfer-Text 'Show password'
+    $showPassword.Location = New-Object Drawing.Point(410, $passwordY)
+    $showPassword.Size = New-Object Drawing.Size(170, 24)
+    $showPassword.Add_CheckedChanged({
+        $passwordInput.UseSystemPasswordChar = -not $showPassword.Checked
+        if ($null -ne $confirmInput) { $confirmInput.UseSystemPasswordChar = -not $showPassword.Checked }
+    })
+    $form.Controls.Add($showPassword)
     $message = Add-TransferLabel '' 20 $(if ($Exporting) { 524 } else { 208 }) 560 84
     $buttonY = if ($Exporting) { 618 } else { 310 }
     $submit = Add-TransferButton $(if ($Exporting) { 'Export selected' } else { 'Import accounts' }) 390 $buttonY 190
@@ -181,7 +190,7 @@ public sealed class MuislandTransferOwner : IWin32Window {
         $message.ForeColor = [Drawing.Color]::Firebrick
         if ([string]::IsNullOrWhiteSpace($fileInput.Text)) { $message.Text = Transfer-Text 'Choose a transfer file.'; return }
         if ($Exporting -and $choices.CheckedItems.Count -eq 0) { $message.Text = Transfer-Text 'Select at least one account.'; return }
-        if ($Exporting -and $passwordInput.TextLength -lt 12) { $message.Text = Transfer-Text 'Use a password of at least 12 characters.'; return }
+        if ($Exporting -and $passwordInput.TextLength -lt 8) { $message.Text = Transfer-Text 'Use a password of at least 8 characters.'; return }
         if ($Exporting -and $passwordInput.Text -cne $confirmInput.Text) { $message.Text = Transfer-Text 'Passwords do not match.'; return }
         if (-not $Exporting -and $passwordInput.TextLength -eq 0) { $message.Text = Transfer-Text 'Enter the transfer password.'; return }
         $selection = if ($Exporting) { [string[]]@($choices.CheckedItems | ForEach-Object { $_.Tag }) } else { $null }

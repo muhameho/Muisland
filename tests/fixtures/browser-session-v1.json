@@ -1,0 +1,54 @@
+{
+  "key": [
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41,
+    41
+  ],
+  "body": {
+    "version": 1,
+    "uid": "example-user-0001",
+    "provider": "codex",
+    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "snapshot": "cccccccccccccccccccccccccccccccc",
+    "cookies": [
+      {
+        "name": "__Secure-next-auth.session-token",
+        "value": "invented-browser-wire-fixture",
+        "domain": ".chatgpt.com",
+        "path": "/",
+        "secure": true,
+        "httpOnly": true
+      }
+    ]
+  },
+  "encoded": "HC9wCffAJJTap2aVgNhRCHrJJIzxDEf9NSeVJDxUPy9pHwtLw+g6WBfy+yTWE7CZEP/4y2J1f/jOxbcrGmdP2cX5IS6uHlXkztAfD9abUzeZRFoYL9NIMTDSu9KV1qh3sN4xWwGakyGYgn3gIf+bamri4W+0XJOM+b2XlyD14EvIDAEnGBaeLyH6U1itzTvLW8PyXvYOUVt2tLbHN9CwP3Ca0KUB809bVc8yjDKmuHYXo+19CvuSI+xzGXiENziReQoFyE9bIZeKPB19xuKWzJtGi4xYqhBAaNaDykX35ryjesqQyHkiQIINCusBCoVuisHjjXFtnapP3r8CbJPyySrXiZuQ2qmfex2AsaCMlVpUhOKjmVKptaytWvglivpKQ1ZDj2SVMglbdrVTbywvIpRUBD7Z0OpldziTPqjzg2m/9XemIVzWBgr7Wes/"
+}

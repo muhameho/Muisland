@@ -222,6 +222,11 @@ pub fn action(s: &mut State, a: Action) {
                 }
             }
         }
+        Action::SyncBrowserSessions => {
+            s.settings.cloud_browser_sessions = !s.settings.cloud_browser_sessions;
+            if s.settings.save().is_err() { s.member.message = "Could not save your preferences"; }
+            else if s.settings.cloud_browser_sessions { run(s, Mode::Auto, true); }
+        }
         _ => {}
     }
 }
@@ -243,6 +248,11 @@ fn run(s: &mut State, mode: Mode, full: bool) {
         let _ = tx.send(cloud::update(session, settings, mode, full));
     });
 }
+pub fn after_transfer(s: &mut State) {
+    if s.member.session.is_some() && !s.member.busy() {
+        run(s, Mode::Auto, true);
+    }
+}
 fn ready(s: &State) -> bool {
     s.worker.is_none()
         && s.transfer_rx.is_none()
@@ -250,7 +260,7 @@ fn ready(s: &State) -> bool {
         && !s.drag
         && s.down.is_none()
         && s.slider_drag.is_none()
-        && matches!(s.view, View::Home | View::Section(5))
+        && matches!(s.view, View::Home | View::Section(4) | View::Section(5))
         && !s.settings.accounts.iter().any(|a| a.draft)
 }
 pub fn tick(s: &mut State) {
@@ -332,7 +342,7 @@ pub fn tick(s: &mut State) {
             Err(e) => e,
             Ok(()) if installed => {
                 reset_accounts(s);
-                cloud::SIGNINS
+                if notice.is_empty() { cloud::SIGNINS } else { notice }
             }
             Ok(()) if !notice.is_empty() => notice,
             Ok(()) => cloud::SYNCED,
@@ -340,10 +350,11 @@ pub fn tick(s: &mut State) {
         s.dirty = true;
     } else if t >= s.member.check {
         s.member.check = t + 5.;
-        if !matches!(s.member.message, cloud::CONFLICT | cloud::LINKED)
+        if !matches!(s.member.message, cloud::CONFLICT | cloud::BROWSER_CONFLICT | cloud::LINKED)
             && (t >= s.member.next
                 || s.member.message == cloud::SYNCED
-                    && cloud::snapshot(&s.settings) != s.settings.cloud_base)
+                    && cloud::snapshot(&s.settings) != s.settings.cloud_base
+                || cloud::browsers_changed(&s.settings))
         {
             run(s, Mode::Auto, false);
         }

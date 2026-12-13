@@ -1,6 +1,7 @@
 //! MuIsland user profiles. Only the explicit catalog in catalog.rs crosses
 //! the cloud boundary. Provider sessions and quotas stay in the local store.
 mod catalog;
+mod browser;
 mod crypto;
 mod http;
 mod sessions;
@@ -21,6 +22,7 @@ const INVALID: &str = "Could not verify the encrypted profile.";
 const EXPIRED: &str = "Session expired. Sign out and sign in again.";
 const RACE: &str = "Profile changed on another device. Sync again.";
 pub const CONFLICT: &str = "Both devices changed. Choose which list and appearance to keep.";
+pub use crate::browser_session::CONFLICT as BROWSER_CONFLICT;
 pub const LINKED: &str = "Remove missing linked accounts locally first, or keep this device.";
 pub const BUSY: &str = "Working…";
 pub const SYNCED: &str = "Up to date";
@@ -211,7 +213,7 @@ fn authenticate(email: String, password: &[u8], create: bool, seed: Seed) -> Res
             },
             Err(e) => return Err(e),
         };
-        if outcome.installed {
+        if outcome.installed && outcome.notice.is_empty() {
             sessions::SIGNINS
         } else if !outcome.notice.is_empty() {
             outcome.notice
@@ -295,6 +297,8 @@ fn install_seed(seed: &Seed, settings: &mut Settings) -> Result<bool> {
     result
 }
 pub use catalog::{prepare, snapshot};
+pub fn new_browser_snapshot() -> Result<String> { crypto::id() }
+pub fn browsers_changed(s: &Settings) -> bool { browser::dirty(s) }
 
 fn read_record(session: &Session, row: &Value) -> Result<(u64, Value)> {
     if row.is_null() {
@@ -336,6 +340,7 @@ fn sync_seeded(session: &mut Session, s: &mut Settings, mode: Mode, full: bool, 
                 http::profile(&session.uid, &session.access, body)
             })?;
         }
+        crate::browser_session::copy_seed(&seed.root, &seed.settings, s).map_err(|_| LOCAL)?;
     }
     let key = session.key;
     let uid = session.uid.clone();
@@ -350,6 +355,9 @@ fn sync_seeded(session: &mut Session, s: &mut Settings, mode: Mode, full: bool, 
         // The cloud list is already safe; a failed sign-in copy must not block it.
         Err(EXPIRED) => outcome.notice = sessions::RULES,
         Err(e) => outcome.notice = e,
+    }
+    if let Err(error) = browser::sync(session, s, mode, |provider, id, body| http::browser_session(&uid, provider, id, &token, body)) {
+        outcome.notice = error;
     }
     Ok(outcome)
 }

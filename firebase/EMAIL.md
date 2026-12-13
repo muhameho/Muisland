@@ -6,7 +6,7 @@ The custom confirmation page lives at `demo/auth/` and is published with the exi
 
 ## Live activation status (2026-12-13)
 
-The page is published on GitHub Pages and its tests passed. Attempting to save sender/subject changes in the actual Firebase project produced this console restriction: **“Email template updates are currently unavailable for this project.”** Firebase directs the project owner to Support. The save was rejected: the live sender remains `noreply@muisland-3ddb8.firebaseapp.com`, its sender name is unset, and the original subject and action URL remain in place. The new page is **not yet used by verification emails**. The settings below are the reviewed intended configuration, not claims of an applied deployment. See the prepared [support request](SUPPORT-EMAIL-TEMPLATES.md).
+The page is published on GitHub Pages and its tests passed. Attempting to save sender/subject changes in the actual Firebase project produced this console restriction: **“Email template updates are currently unavailable for this project.”** Firebase directs the project owner to Support. The save was rejected: the live sender remains `noreply@muisland-3ddb8.firebaseapp.com`, its sender name is unset, and the original subject and action URL remain in place. The new page is **not yet used by verification emails**. The settings below are the reviewed intended configuration, not claims of an applied deployment. The [support request](SUPPORT-EMAIL-TEMPLATES.md) was submitted with the user's approval on 2026-12-13, and the official form confirmed **Request Sent**. Activation remains blocked pending Firebase's response.
 
 Firebase Console → Authentication → Templates → Email address verification:
 

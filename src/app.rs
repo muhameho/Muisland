@@ -114,12 +114,14 @@ pub enum Action {
     ShowIsland,
     Back,
     Details(usize),
+    OpenBrowser(usize),
     Save(usize),
     Switch(usize),
     Add,
     Protect,
     ShareSessions,
     SwitchTarget(usize, SwitchTarget),
+    SwitchBrowser(usize),
     OpenCodexDesktop,
     OpenClaude,
     LinkCurrentClaude,
@@ -164,14 +166,15 @@ pub enum Action {
     SignOut,
     SyncNow,
     SyncSignIns,
+    SyncBrowserSessions,
     KeepCloud,
     KeepDevice,
-    AdvancedTransfer,
 }
 pub enum Outcome {
     Done(Op, String),
     LaunchFailed(profiles::LaunchTarget, Option<usize>, String),
     Reopened,
+    BrowserOpened,
     NeedsClose(Op),
     NeedsSwitch(usize),
     Already(usize),
@@ -186,7 +189,6 @@ pub struct SyncResult {
 }
 pub struct State {
     pub member: member::Member,
-    pub advanced_transfer: bool,
     pub settings: Settings,
     pub saved: Vec<bool>,
     /// Claude accounts with a saved terminal (CLI) sign-in.
@@ -781,6 +783,11 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
         status(s, m, false);
         return;
     }
+    if matches!(op, Op::Switch(_)) && s.settings.switch_browser() && !s.preview
+        && (crate::cloud::prepare(&mut s.settings).is_err() || s.settings.save().is_err()) {
+        status(s, s.tr("Could not save your preferences"), true);
+        return;
+    }
     s.generation += 1;
     s.edit_focus = false;
     let preview = s.preview;
@@ -797,6 +804,9 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
     let target = s.settings.switch_target();
     let terminal = target.terminal();
     let desktop = target.desktop();
+    let switch_browser = matches!(op, Op::Switch(_)) && s.settings.switch_browser();
+    let browser_id = if let Op::Switch(i) = op { s.settings.accounts[i].sync_id.clone() } else { String::new() };
+    let managed_browser = s.settings.cloud_browser_sessions;
     let handoff = (s.settings.provider == 0 && desktop && s.handoff_copied).then(|| {
         let folder = s
             .handoff_folders
@@ -830,6 +840,10 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
     let tr = move |en: &'static str| i18n::t(lang, en).to_string();
     profiles::spawn_worker(move || {
         let result = (|| -> Result<Outcome, String> {
+            if matches!(op, Op::Switch(_)) && target == SwitchTarget::Browser {
+                if !preview { crate::browser::open(provider, &browser_id, managed_browser).map_err(|e| e.to_string())?; }
+                return Ok(Outcome::BrowserOpened);
+            }
             if let Some(expected) = expected_source.as_ref() {
                 let current = if provider == 1 {
                     codex::current_identity_for(target).ok()
@@ -968,7 +982,7 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
                 .and_then(|identity| profiles::slot_holding(identity, slot))
             {
                 let prepared = profiles::sign_in_another(other, expected.as_deref().unwrap_or(""));
-                let opened = launch.open();
+                let opened = profiles::reopen_claude(&launch);
                 prepared.map_err(|e| e.to_string())?;
                 opened.map_err(|_| {
                     tr("Claude is ready for another sign-in but could not reopen. Open Claude manually.")
@@ -991,9 +1005,9 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
                     // directly (a cold start, which also commits the prefilled text).
                     let reopened = match handoff.as_deref() {
                         Some(link) if switched.is_ok() => {
-                            profiles::open_link(link).or_else(|_| launch.open())
+                            profiles::reopen_claude(&launch).and_then(|_| profiles::open_link(link))
                         }
-                        _ => launch.open(),
+                        _ => profiles::reopen_claude(&launch),
                     };
                     let report = switched.map_err(|e| e.to_string())?;
                     reopened.map_err(|_| {
@@ -1018,7 +1032,7 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
                 }
                 Op::Rollback => {
                     let restored = profiles::restore_backup();
-                    let reopened = launch.open();
+                    let reopened = profiles::reopen_claude(&launch);
                     restored.map_err(|e| e.to_string())?;
                     reopened.map_err(|_| {
                         tr("Previous sign-in restored, but Claude could not reopen. Open Claude manually.")
@@ -1038,6 +1052,15 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
                 }
             }
         })();
+        let result = if switch_browser && !preview && matches!(&result, Ok(Outcome::Done(Op::Switch(_), _)) | Ok(Outcome::Already(_))) {
+            match crate::browser::open(provider, &browser_id, managed_browser) {
+                Ok(()) => if matches!(&result, Ok(Outcome::Already(_))) { Ok(Outcome::BrowserOpened) } else { result },
+                Err(error) => match result {
+                    Ok(Outcome::Done(op, _)) => Ok(Outcome::Done(op, tr("Switched, but browser could not open. Use Open in browser to retry."))),
+                    _ => Err(error.to_string()),
+                },
+            }
+        } else { result };
         let _ = tx.send(result);
     });
 }
@@ -1169,6 +1192,17 @@ fn name_save(s: &mut State) {
             Ok(name) => {
                 if s.settings.accounts[i].draft {
                     s.settings.accounts[i].name = name;
+                    if s.settings.switch_target() == SwitchTarget::Browser {
+                        s.settings.accounts[i].draft = false;
+                        if !s.preview && s.settings.save().is_err() {
+                            s.settings.accounts[i].draft = true;
+                            status(s, s.tr("Could not save your preferences"), true);
+                            return;
+                        }
+                        navigate(s, View::Home, true);
+                        activate(s, Action::OpenBrowser(i));
+                        return;
+                    }
                     navigate(s, View::Home, true);
                     begin(s, Op::Save(i), false);
                     return;
@@ -1370,9 +1404,9 @@ pub fn activate(s: &mut State, a: Action) {
         | Action::SignOut
         | Action::SyncNow
         | Action::SyncSignIns
+        | Action::SyncBrowserSessions
         | Action::KeepCloud
         | Action::KeepDevice => member::action(s, a),
-        Action::AdvancedTransfer => s.advanced_transfer = !s.advanced_transfer,
         Action::None => {}
         Action::ClaudeTab => select_provider(s, 0),
         Action::CodexTab => select_provider(s, 1),
@@ -1492,6 +1526,29 @@ pub fn activate(s: &mut State, a: Action) {
             }
         }
         Action::Details(i) => open_details(s, i, false),
+        Action::OpenBrowser(i) => {
+            if s.preview {
+                status(s, s.tr("Preview complete · no account changes"), false);
+                return;
+            }
+            if s.worker.is_some() || s.member.busy() || s.picking {
+                status(s, s.tr("Wait for the current action"), false);
+                return;
+            }
+            if !s.settings.accounts.get(i).is_some_and(|a| !a.draft) { return; }
+            if crate::cloud::prepare(&mut s.settings).is_err() || s.settings.save().is_err() {
+                status(s, s.tr("Could not save your preferences"), true);
+                return;
+            }
+            let provider = s.settings.provider;
+            let id = s.settings.accounts[i].sync_id.clone();
+            let managed = s.settings.cloud_browser_sessions;
+            let (tx, rx) = mpsc::channel();
+            s.worker = Some(rx);
+            profiles::spawn_worker(move || {
+                let _ = tx.send(crate::browser::open(provider, &id, managed).map(|_| Outcome::BrowserOpened).map_err(|e| e.to_string()));
+            });
+        }
         Action::NameField => {
             s.edit_focus = true;
             s.caret = s.edit.len();
@@ -1521,6 +1578,12 @@ pub fn activate(s: &mut State, a: Action) {
                 remove_account(s, i);
             }
         }
+        Action::Switch(i) if s.settings.switch_target() == SwitchTarget::Browser => {
+            activate(s, Action::OpenBrowser(i));
+        }
+        Action::Save(i) if s.settings.switch_target() == SwitchTarget::Browser => {
+            activate(s, Action::OpenBrowser(i));
+        }
         Action::Switch(i) | Action::Save(i) if s.needs_claude_link(i) => {
             if s.worker.is_none() {
                 navigate(s, View::LinkClaude(i), false);
@@ -1541,13 +1604,16 @@ pub fn activate(s: &mut State, a: Action) {
                 status(s, s.tr("Could not open Claude"), true);
             }
         }
-        Action::Switch(i) => begin(
-            s,
-            Op::Switch(i),
-            s.settings.provider == 1
-                && s.settings.switch_target().desktop()
-                && s.settings.reopen_codex,
-        ),
+        Action::Switch(i) => {
+            begin(s, Op::Switch(i), s.settings.provider == 1 && s.settings.switch_target().desktop() && s.settings.reopen_codex);
+        }
+        Action::SwitchBrowser(provider) => {
+            if s.worker.is_none() {
+                if provider == 0 { s.settings.claude_switch_browser = !s.settings.claude_switch_browser; }
+                else { s.settings.codex_switch_browser = !s.settings.codex_switch_browser; }
+                persist(s);
+            }
+        }
         Action::ReopenCodex => {
             s.settings.reopen_codex = !s.settings.reopen_codex;
             persist(s);
@@ -1720,7 +1786,6 @@ pub fn activate(s: &mut State, a: Action) {
         }
         Action::Category(i) => {
             if i == 4 {
-                s.advanced_transfer = false;
                 s.backup = Some(crate::backup::summary());
             }
             navigate(s, View::Section(i), false);
@@ -1748,10 +1813,7 @@ pub fn activate(s: &mut State, a: Action) {
     }
 }
 fn open_transfer(s: &mut State, export: bool) {
-    if s.member.session.is_some() {
-        return;
-    }
-    if s.worker.is_some() || s.picking || s.preview {
+    if s.worker.is_some() || s.member.busy() || s.picking || s.preview {
         let message = s.tr(if s.preview {
             "Account transfer is available outside preview mode"
         } else {
@@ -1801,6 +1863,7 @@ fn finish_transfer(s: &mut State, result: Result<bool, String>) {
         Ok(true) => {
             let message = s.tr("Account transfer finished");
             status(s, message, false);
+            member::after_transfer(s);
         }
         Ok(false) => s.status.clear(),
         Err(error) => {
@@ -2367,6 +2430,9 @@ unsafe fn frame(hwnd: HWND, s: &mut State) -> bool {
                 s.retry_codex = None;
                 navigate(s, View::Home, true);
                 status(s, s.tr("Codex Desktop reopened"), false);
+            }
+            Ok(Outcome::BrowserOpened) => {
+                status(s, s.tr("Browser opened"), false);
             }
             Ok(Outcome::Already(i)) => {
                 s.active = Some(i);
@@ -3167,7 +3233,6 @@ pub fn initial(preview: bool, anchor: f32, top: i32) -> State {
     let saved_position = settings.position;
     let mut s = State {
         member,
-        advanced_transfer: false,
         scale: settings.float_scale,
         settings,
         saved: Vec::new(),
@@ -3819,6 +3884,56 @@ mod tests {
         assert!(s.worker.is_none());
         assert!(s.sync.is_none());
     }
+    #[test]
+    fn backup_controls_are_reachable_in_settings_in_both_languages() {
+        for language in [0, 1] {
+            let mut s = sample();
+            s.settings.language = language;
+            activate(&mut s, Action::Category(4));
+            open(&mut s);
+            for action in [Action::ExportAccounts, Action::ImportAccounts] {
+                let (x, y) = center_of(&s, action);
+                assert_eq!(hit(&s, x, y), action);
+            }
+        }
+    }
+    #[test]
+    fn browser_buttons_are_reachable_and_do_not_switch_accounts_in_preview() {
+        for language in [0, 1] {
+            for provider in [0, 1] {
+                let mut s = sample();
+                s.settings.language = language;
+                s.settings.select_provider(provider);
+                refresh_slots(&mut s);
+                open(&mut s);
+                let active = s.active;
+                let (x, y) = center_of(&s, Action::OpenBrowser(0));
+                assert_eq!(hit(&s, x, y), Action::OpenBrowser(0));
+                activate(&mut s, Action::OpenBrowser(0));
+                assert_eq!(s.active, active);
+                assert!(s.worker.is_none());
+                activate(&mut s, Action::Details(0));
+                open(&mut s);
+                let (x, y) = center_of(&s, Action::OpenBrowser(0));
+                assert_eq!(hit(&s, x, y), Action::OpenBrowser(0));
+            }
+        }
+    }
+    #[test]
+    fn browser_only_switch_keeps_desktop_and_terminal_state_unchanged() {
+        let mut s = sample();
+        s.settings.claude_switch_target = SwitchTarget::Browser;
+        open(&mut s);
+        let active = s.active;
+        activate(&mut s, Action::Switch(1));
+        assert_eq!(s.active, active);
+        assert!(s.worker.is_none());
+        assert!(s.pending.is_none());
+        assert!(matches!(s.view, View::Home));
+        activate(&mut s, Action::SwitchBrowser(1));
+        assert!(s.settings.codex_switch_browser);
+        assert!(!s.settings.claude_switch_browser);
+    }
     fn sample() -> State {
         let mut s = initial(true, 0., 0);
         s.gfx = Some(Rc::new(Gfx::new().unwrap()));
@@ -4302,6 +4417,7 @@ mod tests {
                     SwitchTarget::Terminal,
                     SwitchTarget::Desktop,
                     SwitchTarget::Both,
+                    SwitchTarget::Browser,
                 ] {
                     assert!(s
                         .mem

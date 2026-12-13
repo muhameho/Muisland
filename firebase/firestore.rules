@@ -37,6 +37,9 @@ service cloud.firestore {
       allow update: if owner() && header()
         && request.resource.data.revision == resource.data.revision + 1;
       match /chunks/{index} {
+        // browser_<provider>_<account-id> documents contain independent,
+        // authenticated browser snapshots (index=0). Their data is encrypted
+        // with the same vault key and is outside the numbered sign-in chunks.
         function valid() {
           let data = request.resource.data;
           return data.keys().hasOnly(['index', 'data'])

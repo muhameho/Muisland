@@ -197,11 +197,12 @@ impl LaunchTarget {
                     .spawn()?;
             }
             Self::Executable(path) => {
-                Command::new(path).spawn()?;
+                Command::new(path).env_remove("ELECTRON_RUN_AS_NODE").spawn()?;
             }
             Self::CodexDesktop(path) => {
                 crate::codex::prepare_desktop_home()?;
                 Command::new(path)
+                    .env_remove("ELECTRON_RUN_AS_NODE")
                     .env("CODEX_HOME", crate::codex::desktop_home()?)
                     .env("CODEX_SQLITE_HOME", crate::codex::home()?.join("sqlite"))
                     .env(
@@ -314,7 +315,9 @@ fn desktop_processes(codex: bool) -> io::Result<Vec<(u32, PathBuf)>> {
                 }
                 let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, *pid);
                 if process.is_null() {
-                    if codex && io::Error::last_os_error().raw_os_error() == Some(87) {
+                    // A process can exit between the snapshot and OpenProcess,
+                    // especially Claude's renderer helpers during normal Quit.
+                    if io::Error::last_os_error().raw_os_error() == Some(87) {
                         continue;
                     }
                     if codex {
@@ -327,7 +330,12 @@ fn desktop_processes(codex: bool) -> io::Result<Vec<(u32, PathBuf)>> {
                 let mut name = vec![0u16; 32768];
                 let mut count = name.len() as u32;
                 let ok = QueryFullProcessImageNameW(process, 0, name.as_mut_ptr(), &mut count);
+                let mut exit_code = 259; // STILL_ACTIVE
+                let exited = ok == 0 && GetExitCodeProcess(process, &mut exit_code) != 0 && exit_code != 259;
                 CloseHandle(process);
+                if exited {
+                    continue;
+                }
                 if ok == 0 {
                     return Err(io::Error::other(
                         "Cannot identify the desktop process safely.",
@@ -397,6 +405,21 @@ pub fn claude_launch_target() -> LaunchTarget {
     }
     LaunchTarget::Uri
 }
+pub fn reopen_claude(target: &LaunchTarget) -> io::Result<()> {
+    target.open()?;
+    for attempt in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        if !desktop_processes(false)?.is_empty() {
+            return Ok(());
+        }
+        // Shell activation can reach a retiring Electron singleton. Retry only
+        // after confirming no Claude process started; never start two copies.
+        if attempt == 19 {
+            target.open()?;
+        }
+    }
+    Err(io::Error::other("Claude Desktop did not start. Open Claude manually."))
+}
 pub(crate) unsafe fn quit_menu_command(
     menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU,
     depth: u32,
@@ -429,7 +452,19 @@ pub(crate) unsafe fn quit_menu_command(
     None
 }
 pub fn close_claude_for_save() -> io::Result<()> {
-    close_desktop(false)
+    let launch = claude_launch_target();
+    close_and_recover(|| close_desktop(false), || launch.open())
+}
+fn close_and_recover(close: impl FnOnce() -> io::Result<()>, reopen: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    match close() {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            // No account write has begun. Restore access to the original app
+            // even if Quit partially succeeded before the close check failed.
+            let _ = reopen();
+            Err(error)
+        }
+    }
 }
 pub fn close_codex_for_switch() -> io::Result<Option<LaunchTarget>> {
     let Some((pid, path)) = desktop_processes(true)?.into_iter().next() else {
@@ -437,7 +472,7 @@ pub fn close_codex_for_switch() -> io::Result<Option<LaunchTarget>> {
     };
     let _ = pid;
     let target = LaunchTarget::CodexDesktop(path);
-    close_desktop(true)?;
+    close_and_recover(|| close_desktop(true), || target.open())?;
     Ok(Some(target))
 }
 pub fn reopen_codex(target: &LaunchTarget) -> io::Result<()> {
@@ -1169,12 +1204,22 @@ fn finish_save(
     }
 }
 pub fn save_and_reopen(index: usize, expected: &str, target: &LaunchTarget) -> io::Result<()> {
-    finish_save(|| capture(index, expected), || target.open())
+    finish_save(|| capture(index, expected), || reopen_claude(target))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_close_reopens_original_app_and_keeps_the_operation_failed() {
+        use std::cell::Cell;
+        let reopened = Cell::new(false);
+        assert!(close_and_recover(|| Err(io::Error::other("Still closing")), || { reopened.set(true); Ok(()) }).is_err());
+        assert!(reopened.get());
+        reopened.set(false);
+        assert!(close_and_recover(|| Ok(()), || { reopened.set(true); Ok(()) }).is_ok());
+        assert!(!reopened.get(), "successful Quit stays closed until the switch commits");
+    }
     #[test]
     fn save_reopens_claude_on_success_and_on_capture_failure() {
         use std::cell::RefCell;

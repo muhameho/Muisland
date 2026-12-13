@@ -18,6 +18,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Import')][string]$Path,
     [int]$OwnerPid = 0,
     [long]$OwnerWindow = 0,
+    [string]$StorePath,
     [switch]$Hosted,
     [ValidateSet(0, 1)][int]$Language = 0
 )
@@ -209,6 +210,7 @@ function Get-ExportChoices([string]$Store) {
     }
 }
 function Export-Accounts([string]$Store, [string]$Destination, [Security.SecureString]$Password, [string[]]$Selection = $null) {
+    if ($Password.Length -lt 8) { throw 'Use a password of at least 8 characters.' }
     if (Test-Path -LiteralPath $Destination) { throw 'The destination already exists. Choose a new filename.' }
     if ($null -ne $Selection -and $Selection.Count -eq 0) { throw 'Select at least one account.' }
     $settings = Read-Settings $Store
@@ -408,7 +410,7 @@ try {
     try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
     if (-not $locked) { throw 'Another account transfer is already running.' }
     Assert-Closed
-    $store = Join-Path $env:LOCALAPPDATA 'ClaudeIsland'
+    $store = if ($StorePath) { [IO.Path]::GetFullPath($StorePath) } else { Join-Path $env:LOCALAPPDATA 'ClaudeIsland' }
     if ($RecoverOnly) { Recover-Transfer $store; return }
     if ($GuiExport -or $GuiImport) {
         Recover-Transfer $store
@@ -421,8 +423,8 @@ try {
     if ($Export) {
         Recover-Transfer $store
         Write-Host 'Export on the original computer where these saved accounts still work.'
-        $password = Read-Host 'Choose a transfer password (at least 12 characters)' -AsSecureString
-        if ($password.Length -lt 12) { throw 'Use a password of at least 12 characters.' }
+        $password = Read-Host 'Choose a transfer password (at least 8 characters)' -AsSecureString
+        if ($password.Length -lt 8) { throw 'Use a password of at least 8 characters.' }
         $confirm = Read-Host 'Confirm transfer password' -AsSecureString
         try { if (-not [MuislandTransfer]::SamePassword($password, $confirm)) { throw 'Passwords do not match.' } }
         finally { $confirm.Dispose() }
