@@ -276,14 +276,22 @@ class LinuxBackendTests(unittest.TestCase):
 
     @unittest.skipUnless(Path("/proc/self/cwd").exists(), "needs /proc")
     def test_open_terminal_sessions_are_found_and_closed(self):
-        import shutil, subprocess
+        import shutil, subprocess, sys
         fake = self.root / "bin" / "claude"
         fake.parent.mkdir()
-        shutil.copy("/bin/sleep", fake)
+        # BusyBox dispatches by argv[0], so its sleep applet cannot be renamed.
+        # A copied Python executable keeps a real /proc executable identity.
+        shutil.copy(sys.executable, fake)
         project = self.root / "project"
         project.mkdir()
-        process = subprocess.Popen([str(fake), "60"], cwd=project)
+        process = subprocess.Popen(
+            [str(fake), "-c", "import time; print('ready', flush=True); time.sleep(60)"],
+            cwd=project, stdout=subprocess.PIPE, text=True,
+        )
         try:
+            # exec can briefly expose an empty /proc command line on musl.
+            # Inspect the fixture only once the child has finished starting.
+            self.assertEqual(process.stdout.readline(), "ready\n")
             found = [s for s in backend.cli_sessions() if s[0] == process.pid]
             self.assertEqual(len(found), 1)
             self.assertEqual(found[0][1], str(project))
@@ -292,6 +300,8 @@ class LinuxBackendTests(unittest.TestCase):
         finally:
             if process.poll() is None:
                 process.kill()
+            process.wait(timeout=5)
+            process.stdout.close()
 
     def test_switch_stops_before_desktop_when_a_terminal_will_not_close(self):
         service = backend.Service(vault=self.vault, network=False)

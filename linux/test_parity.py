@@ -1,5 +1,5 @@
 """Windows/Linux feature parity, using disposable profiles and provider processes."""
-import json, os, shutil, subprocess, tempfile, unittest
+import json, os, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 import backend
@@ -152,10 +152,13 @@ class ParityTests(unittest.TestCase):
         (folder / "resources").mkdir(parents=True)
         (folder / "resources/app.asar").write_text("fixture")
         binary = folder / "codex-desktop"
-        shutil.copy("/bin/sleep",binary)
-        process = subprocess.Popen([str(binary),"60"])
-        cli = subprocess.Popen(["/bin/sleep","60"])
+        # Use a standalone interpreter: Alpine's /bin/sleep is a BusyBox applet
+        # and exits immediately if copied under an unrelated executable name.
+        shutil.copy(sys.executable,binary)
+        process = subprocess.Popen([str(binary),"-c","import time; print('ready',flush=True); time.sleep(60)"],stdout=subprocess.PIPE,text=True)
+        cli = subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"])
         try:
+            self.assertEqual(process.stdout.readline(),"ready\n")
             self.assertIn(process.pid,[p[0] for p in codex_desktop.processes()])
             self.assertNotIn(cli.pid,[p[0] for p in codex_desktop.processes()])
             codex_desktop.close(timeout=3)
@@ -165,6 +168,7 @@ class ParityTests(unittest.TestCase):
             for child in (process,cli):
                 if child.poll() is None: child.terminate()
                 child.wait(timeout=3)
+            process.stdout.close()
 
 
 if __name__ == "__main__":
