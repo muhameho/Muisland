@@ -11,8 +11,16 @@ export function parseAction(href, browserLanguage='en') {
   const params = url.searchParams;
   const language = (params.get('lang') || browserLanguage).toLowerCase().startsWith('ar') ? 'ar' : 'en';
   const code = params.get('oobCode') || '';
-  const valid = params.getAll('oobCode').length === 1 && params.getAll('mode').length === 1 && params.get('mode') === 'verifyEmail' && code.length >= 16 && code.length <= 2048 && !/[\s\u0000-\u001f\u007f]/u.test(code) && (!params.has('apiKey') || (params.getAll('apiKey').length === 1 && params.get('apiKey') === API_KEY));
-  return {language, code:valid?code:null, preview:!params.has('oobCode') && ['ready','success','expired','network'].includes(params.get('preview')) ? params.get('preview') : null};
+  const valid = params.getAll('oobCode').length === 1 && params.getAll('mode').length === 1 && code.length >= 16 && code.length <= 2048 && !/[\s\u0000-\u001f\u007f]/u.test(code) && (!params.has('apiKey') || (params.getAll('apiKey').length === 1 && params.get('apiKey') === API_KEY));
+  // Firebase applies a custom action URL to every email template. Preserve
+  // other existing actions through the fixed, official project handler only.
+  let fallback=null;
+  if (valid && ['resetPassword','recoverEmail','verifyAndChangeEmail','signIn'].includes(params.get('mode'))) {
+    const target=new URL('https://muisland-3ddb8.firebaseapp.com/__/auth/action');
+    target.search=new URLSearchParams({mode:params.get('mode'),oobCode:code,apiKey:API_KEY,lang:language});
+    fallback=target.href;
+  }
+  return {language, code:valid && params.get('mode')==='verifyEmail'?code:null, fallback, preview:!params.has('oobCode') && ['ready','success','expired','network'].includes(params.get('preview')) ? params.get('preview') : null};
 }
 
 export async function confirmCode(code, fetcher=globalThis.fetch, signal) {
@@ -33,7 +41,7 @@ if (typeof document !== 'undefined') {
   const action=parseAction(location.href,navigator.language);
   // Keep the one-time code in memory only, out of subsequent referrers/history.
   history.replaceState(null,'',location.pathname+(action.language==='ar'?'?lang=ar':''));
-  let language=action.language, state=action.preview || (action.code?'ready':'invalid'), busy=false;
+  let language=action.language, state=action.preview || (action.code?'ready':action.fallback?'other':'invalid'), busy=false;
   const get=id=>document.getElementById(id);
   const symbols={ready:'<rect x="4" y="7" width="24" height="18" rx="4"/><path d="m5 9 11 9L27 9"/>',success:'<path d="m8 16 5 5 11-11"/><circle cx="16" cy="16" r="13"/>',error:'<circle cx="16" cy="16" r="13"/><path d="M16 9v9m0 5h.01"/>'};
   function render() {
@@ -41,18 +49,20 @@ if (typeof document !== 'undefined') {
     for (const [id,value] of Object.entries({language:t.language,eyebrow:t.eyebrow,lead:t.lead,step:t.step,secure:t.secure,'next-title':t.nextTitle,'next-copy':t.nextCopy,note:t.note,'bottom-label':t.bottom,'footer-copy':t.footer,'footer-link':t.discover})) get(id).textContent=value;
     get('language').setAttribute('aria-label',t.languageLabel);
     const headline=get('headline'); headline.replaceChildren(document.createTextNode(t.headline[0]),document.createElement('br')); const muted=document.createElement('span'); muted.textContent=t.headline[1]; headline.append(muted);
-    const copy=action.preview && state==='success' ? t.preview : t[state] || t.failed;
+    const other=language==='ar'?['كمّل إجراء حسابك.','الرابط يخص إجراءً آخر في الحساب. اضغط للمتابعة عبر خدمة حساب MuIsland الآمنة.']:['Continue with your account.','This link is for a different account action. Continue to complete it through MuIsland’s account service.'];
+    const copy=state==='other'?other:action.preview && state==='success' ? t.preview : t[state] || t.failed;
     get('title').textContent=copy[0]; get('description').textContent=copy[1];
-    const canConfirm=!!action.code && ['ready','network'].includes(state) && !busy;
-    get('confirm').hidden=!canConfirm && state!=='working'; get('confirm').disabled=!canConfirm;
-    get('button-label').textContent=state==='working'?t.busy:state==='network'?t.retry:t.confirm;
+    const canConfirm=(!!action.code && ['ready','network'].includes(state) || !!action.fallback && state==='other') && !busy;
+    get('confirm').hidden=!canConfirm && state!=='working' && !(action.preview && state==='ready'); get('confirm').disabled=!canConfirm;
+    get('button-label').textContent=state==='other'?(language==='ar'?'المتابعة بأمان':'Continue securely'):state==='working'?t.busy:state==='network'?t.retry:t.confirm;
     get('next-step').hidden=state!=='success' && state!=='expired';
-    const kind=state==='success'?'success':state==='ready'?'ready':state==='working'?'working':'error';
+    const kind=state==='success'?'success':['ready','other'].includes(state)?'ready':state==='working'?'working':'error';
     document.querySelector('.card').dataset.state=kind;
     get('status-icon').innerHTML=`<svg viewBox="0 0 32 32" fill="none">${symbols[kind] || symbols.ready}</svg>`;
   }
   get('language').addEventListener('click',()=>{language=language==='en'?'ar':'en';render();});
   get('confirm').addEventListener('click',async()=>{
+    if (state==='other' && action.fallback && !busy) {location.assign(action.fallback);return;}
     if (busy || !action.code || !['ready','network'].includes(state)) return;
     busy=true; state='working'; render();
     const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),15000);

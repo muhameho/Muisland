@@ -108,8 +108,10 @@ class EmailPageTests(unittest.TestCase):
             self.screenshot('verify-success-' + language)
 
     def test_bad_links_network_retry_and_expired_link(self):
-        self.load('mode=resetPassword&oobCode=invented-disposable-code')
+        self.load('mode=unrecognized&oobCode=invented-disposable-code')
         self.assertTrue(self.js("document.getElementById('confirm').hidden"))
+        self.load('mode=resetPassword&oobCode=invented-disposable-code')
+        self.assertEqual(self.js("document.getElementById('button-label').textContent"), 'Continue securely')
         self.load('mode=verifyEmail&oobCode=invented-disposable-code')
         self.js("window.calls=0; window.fetch=async()=>{window.calls++;throw new Error('offline')}; document.getElementById('confirm').click(); true")
         self.wait(lambda: self.js("document.getElementById('button-label').textContent === 'Try again'"))
