@@ -1,4 +1,6 @@
-# Prepared Firebase Support request — not sent
+# Firebase Support request — submitted
+
+Submitted on 2026-12-13 through the official email-delivery support form, with the user's explicit approval. The page confirmed **Request Sent** and that the request was submitted. No case number was shown on the confirmation page. Firebase states it usually responds within two business days, subject to request volume. The project template restriction remains unresolved pending their response.
 
 Destination: [Firebase Authentication email support](https://firebase.google.com/support/troubleshooter/auth/email/help)
 

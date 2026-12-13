@@ -1033,6 +1033,61 @@ class Shell:
             self.show_menu()
         return floating
 
+    def backup_dialog(self, exporting):
+        language = self.service.settings.get("language", "auto")
+        arabic = str(language if language != "auto" else os.environ.get("LANG", "en")).startswith("ar")
+        title = ("تصدير نسخة احتياطية مشفرة" if exporting else "استيراد نسخة احتياطية") if arabic else ("Export encrypted backup" if exporting else "Import backup")
+        chooser = Gtk.FileChooserDialog(title=title, transient_for=self.windows["menu"], action=Gtk.FileChooserAction.SAVE if exporting else Gtk.FileChooserAction.OPEN)
+        chooser.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_SAVE if exporting else Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+        file_filter = Gtk.FileFilter()
+        file_filter.set_name("MuIsland Linux backup (*.muisland)")
+        file_filter.add_pattern("*.muisland")
+        chooser.add_filter(file_filter)
+        if exporting:
+            chooser.set_current_name("accounts-linux.muisland")
+        try:
+            if chooser.run() != Gtk.ResponseType.OK:
+                return None
+            path = chooser.get_filename()
+        finally:
+            chooser.destroy()
+        dialog = Gtk.Dialog(title=title, transient_for=self.windows["menu"], modal=True)
+        dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        content = dialog.get_content_area()
+        content.set_spacing(10)
+        content.set_border_width(18)
+        note = Gtk.Label(label=("كلمة سر النسخة الاحتياطية · 8 أحرف على الأقل" if arabic else "Backup password · at least 8 characters"))
+        content.pack_start(note, False, False, 0)
+        password, confirm = Gtk.Entry(), Gtk.Entry()
+        password.set_visibility(False)
+        password.set_max_length(1024)
+        content.pack_start(password, False, False, 0)
+        if exporting:
+            confirm.set_visibility(False)
+            confirm.set_max_length(1024)
+            confirm.set_placeholder_text("تأكيد كلمة السر" if arabic else "Confirm password")
+            content.pack_start(confirm, False, False, 0)
+        show = Gtk.CheckButton(label="إظهار كلمة السر" if arabic else "Show password")
+        show.connect("toggled", lambda button: (password.set_visibility(button.get_active()), confirm.set_visibility(button.get_active())))
+        content.pack_start(show, False, False, 0)
+        error = Gtk.Label()
+        content.pack_start(error, False, False, 0)
+        dialog.show_all()
+        try:
+            while dialog.run() == Gtk.ResponseType.OK:
+                value = password.get_text()
+                if len(value) < 8:
+                    error.set_text("استخدم 8 أحرف على الأقل" if arabic else "Use at least 8 characters.")
+                elif exporting and value != confirm.get_text():
+                    error.set_text("كلمتا السر غير متطابقتين" if arabic else "Passwords do not match.")
+                else:
+                    return dict(path=path, password=value)
+            return None
+        finally:
+            password.set_text("")
+            confirm.set_text("")
+            dialog.destroy()
+
     def message(self, role, result):
         try:
             message = json.loads(result.get_js_value().to_string())
@@ -1113,6 +1168,20 @@ class Shell:
             answer(False, self.service.startup_error)
             return
 
+        if action in ("backup_export", "backup_import"):
+            with self.service.lock:
+                if self.service.busy or self.service.preview:
+                    answer(False, "Wait for the current action" if self.service.busy else "Account backup is available outside preview mode")
+                    return
+                self.service.busy = True
+            try:
+                data = self.backup_dialog(action == "backup_export")
+            finally:
+                self.service.busy = False
+            if data is None:
+                answer(True, dict(self.service.state(), backup_cancelled=True))
+                return
+
         def work():
             try:
                 value = self.service.handle(action, data)
@@ -1154,6 +1223,8 @@ class Shell:
                 )
                 GLib.idle_add(lambda: (answer(False, text), False)[1])
             finally:
+                if action in ("backup_export", "backup_import"):
+                    data["password"] = ""
                 if self.quit_when_idle and not self.service.busy:
                     GLib.idle_add(self.request_quit)
 

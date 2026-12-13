@@ -10,7 +10,7 @@ public static class MuislandTransferHost
     [STAThread]
     public static int Main(string[] args)
     {
-        if (args.Length != 5) return 1;
+        if (args.Length != 6) return 1;
         try
         {
             using (var runspace = RunspaceFactory.CreateRunspace())
@@ -33,6 +33,7 @@ public static class MuislandTransferHost
                         .AddParameter("OwnerWindow", long.Parse(args[2]))
                         .AddParameter("OwnerPid", int.Parse(args[3]))
                         .AddParameter("Language", int.Parse(args[4]))
+                        .AddParameter("StorePath", args[5])
                         .AddParameter("Hosted");
                     var result = shell.Invoke();
                     if (shell.HadErrors)

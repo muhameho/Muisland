@@ -8,6 +8,10 @@ mod app;
 #[cfg(windows)]
 mod backup;
 #[cfg(windows)]
+mod browser;
+#[cfg(windows)]
+mod browser_session;
+#[cfg(windows)]
 mod cli;
 #[cfg(windows)]
 mod cloud;
@@ -49,6 +53,10 @@ sys.modules['backend']=backend
 desktop=types.ModuleType('codex_desktop')
 sys.modules['codex_desktop']=desktop
 portable=types.ModuleType('cloud_portable')
+browser_sessions=types.ModuleType('browser_sessions')
+sys.modules['browser_sessions']=browser_sessions
+browser=types.ModuleType('browser_profiles')
+sys.modules['browser_profiles']=browser
 sys.modules['cloud_portable']=portable
 cloud=types.ModuleType('cloud_sync')
 sys.modules['cloud_sync']=cloud
@@ -57,6 +65,8 @@ MUISLAND_VERSION=p['version']
 try:
     exec(p['codex_desktop'],desktop.__dict__)
     exec(p['cloud_portable'],portable.__dict__)
+    exec(p['browser_profiles'],browser.__dict__)
+    exec(p['browser_sessions'],browser_sessions.__dict__)
     exec(p['cloud_sync'],cloud.__dict__)
     exec(p['backend'],backend.__dict__)
     exec(p['app'])
@@ -81,7 +91,7 @@ except ImportError:
             std::process::exit(1)
         }
     };
-    let payload = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"backend":include_str!("../linux/backend.py"),"codex_desktop":include_str!("../linux/codex_desktop.py"),"cloud_portable":include_str!("../linux/cloud_portable.py"),"cloud_sync":include_str!("../linux/cloud_sync.py"),"html":include_str!("../linux/island.html"),"app":include_str!("../linux/app.py")});
+    let payload = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"backend":include_str!("../linux/backend.py"),"browser_profiles":include_str!("../linux/browser_profiles.py"),"browser_sessions":include_str!("../linux/browser_sessions.py"),"codex_desktop":include_str!("../linux/codex_desktop.py"),"cloud_portable":include_str!("../linux/cloud_portable.py"),"cloud_sync":include_str!("../linux/cloud_sync.py"),"html":include_str!("../linux/island.html"),"app":include_str!("../linux/app.py")});
     let result = serde_json::to_writer(child.stdin.take().unwrap(), &payload);
     if result.is_err() {
         let _ = child.kill();

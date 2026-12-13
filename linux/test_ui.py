@@ -77,6 +77,54 @@ class InterfaceTests(unittest.TestCase):
             self.screenshot("member-" + language)
             self.click("[data-prefs]")
 
+    def test_backup_buttons_stay_in_settings_for_local_and_signed_in_users(self):
+        for language in ("en", "ar"):
+            self.shell.service.settings["language"] = language
+            self.shell.push()
+            self.click("[data-prefs]")
+            self.click('[data-section="4"]')
+            self.assertEqual(self.js("document.querySelectorAll('[data-backup]').length"), 2)
+            # Exercise the rendered state without contacting any account service.
+            self.js("window.nativePush({..." + json.dumps(self.shell.service.state()) + ",member:{email:'invented@example.com',sync_signins:true}}); true")
+            self.assertEqual(self.js("document.querySelectorAll('[data-backup]').length"), 2)
+            self.click("[data-prefs]")
+
+    def test_browser_buttons_route_to_browser_without_triggering_desktop_switch(self):
+        actions = []
+        original = self.shell.service.handle
+        def record(action, data=None):
+            actions.append(action)
+            return original(action, data)
+        self.shell.service.handle = record
+        for language in ("en", "ar"):
+            for provider in ("claude", "codex"):
+                self.shell.service.settings.update(language=language, provider=provider)
+                self.shell.push()
+                self.wait(lambda: self.js("document.querySelectorAll('[data-browser]').length === 2"))
+                self.click('[data-browser="2"]')
+                self.wait(lambda: "open_browser" in actions)
+                self.wait(lambda: self.js("Boolean(document.querySelector('[data-back]'))"))
+                self.assertNotIn("switch", actions)
+                self.click('[data-back]')
+                self.click('[data-edit="2"]')
+                self.assertTrue(self.js("Boolean(document.querySelector('[data-browser=\"2\"]'))"))
+                self.click('[data-back]')
+                actions.clear()
+
+    def test_browser_sync_toggle_and_conflict_choices_are_visible_in_both_languages(self):
+        from unittest.mock import patch
+        for language in ("en", "ar"):
+            self.shell.service.settings["language"] = language
+            member = dict(email="invented@example.com", sync_signins=True, sync_browsers=True, conflict=True, message="Browser sessions changed on both devices. Choose which copy to keep.")
+            with patch.object(self.shell.service.cloud, "public", return_value=member):
+                self.shell.push()
+                self.click("[data-prefs]")
+                self.click('[data-section="5"]')
+                self.assertEqual(self.js("document.querySelector('[data-member=member_sync_browsers]').getAttribute('aria-checked')"), "true")
+                self.assertTrue(self.js("Boolean(document.querySelector('[data-mode=cloud]'))"))
+                self.assertTrue(self.js("Boolean(document.querySelector('[data-mode=device]'))"))
+                self.click("[data-prefs]")
+
     def screenshot(self, name):
         destination = os.environ.get("MUISLAND_PARITY_SCREENSHOTS")
         if not destination:
@@ -100,7 +148,7 @@ class InterfaceTests(unittest.TestCase):
             self.shell.push()
             self.click("[data-prefs]")
             self.click('[data-section="3"]')
-            self.assertEqual(self.js("document.querySelectorAll('.switch-target button').length"),6)
+            self.assertEqual(self.js("document.querySelectorAll('.switch-target button').length"),8)
             self.assertTrue(self.js("Boolean(document.querySelector('[data-open-codex]'))"))
             self.assertTrue(self.js("Boolean(document.querySelector('[data-tog=tray]'))"))
             self.assertTrue(self.js("Boolean(document.querySelector('[data-tog=hotkey]'))"))
