@@ -93,6 +93,7 @@ pub fn prepare() -> io::Result<()> {
     if !dest.join(".muisland-ready").is_file() {
         initialize(&source, &dest)?;
     }
+    crate::codex::reconcile_desktop_auth()?;
     // A dedicated shortcut is required: the Store shortcut inherits Terminal's home.
     let shortcut = PathBuf::from(
         std::env::var_os("APPDATA").ok_or_else(|| io::Error::other("APPDATA missing"))?,

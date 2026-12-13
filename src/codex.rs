@@ -173,12 +173,18 @@ pub fn save_for(slot: usize, target: SwitchTarget) -> io::Result<()> {
     let source = current_home_for(target)?;
     require_file_store_at(&source)?;
     let first = fs::read(source.join("auth.json"))?;
-    let auth: Value = serde_json::from_slice(&first).map_err(io::Error::other)?;
+    let mut auth: Value = serde_json::from_slice(&first).map_err(io::Error::other)?;
     identity(&auth)?;
     if first != fs::read(source.join("auth.json"))? {
         return Err(io::Error::other(
             "Codex refreshed its sign-in while saving. Please retry.",
         ));
+    }
+    if let Ok(previous) = stored(slot) { prefer_newer(&mut auth, previous); }
+    for path in [home()?, desktop_home()?] {
+        if let Ok(bytes) = fs::read(path.join("auth.json")) {
+            if let Ok(live) = serde_json::from_slice(&bytes) { prefer_newer(&mut auth, live); }
+        }
     }
     if let Ok(previous) = fs::read(snapshot(slot)?) {
         profiles::write_atomic(
@@ -188,7 +194,7 @@ pub fn save_for(slot: usize, target: SwitchTarget) -> io::Result<()> {
             &previous,
         )?;
     }
-    profiles::write_atomic(&snapshot(slot)?, &profiles::dpapi(&first, true)?)
+    profiles::write_atomic(&snapshot(slot)?, &profiles::dpapi(&serde_json::to_vec(&auth).map_err(io::Error::other)?, true)?)
 }
 pub fn switch_for(slot: usize, target: SwitchTarget) -> io::Result<()> {
     if target.desktop() {
@@ -197,7 +203,13 @@ pub fn switch_for(slot: usize, target: SwitchTarget) -> io::Result<()> {
     if target.terminal() && !profiles::codex_isolated_or_closed()? {
         return Err(io::Error::other("Open Codex Desktop from General once to separate its sign-in before switching Terminal. Use the Codex Desktop (Muisland) shortcut afterwards."));
     }
-    let auth = stored(slot)?;
+    // Preserve rotated refresh tokens before replacing either live home.
+    for outgoing in 1..=accounts::MAX_ACCOUNTS {
+        if saved(outgoing) {
+            latest_auth(outgoing)?;
+        }
+    }
+    let auth = latest_auth(slot)?;
     identity(&auth)?;
     let mut homes = Vec::new();
     if target.desktop() {
@@ -401,20 +413,50 @@ pub fn fetch_current() -> io::Result<Usage> {
     fetch_auth(read_live()?)
 }
 pub fn fetch(slot: usize) -> io::Result<Usage> {
-    let mut auth = stored(slot)?;
-    if let Ok(bytes) = fs::read(desktop_home()?.join("auth.json")) {
-        if let Ok(live) = serde_json::from_slice(&bytes) {
-            if identity(&live).ok() == identity(&auth).ok() {
-                auth = live;
+    fetch_auth(latest_auth(slot)?)
+}
+fn refreshed_at(auth: &Value) -> u64 {
+    auth["last_refresh"].as_str().and_then(crate::usage::parse_time).unwrap_or(0)
+}
+fn prefer_newer(auth: &mut Value, candidate: Value) {
+    if identity(auth).ok().is_some()
+        && identity(auth).ok() == identity(&candidate).ok()
+        && refreshed_at(&candidate) > refreshed_at(auth)
+    {
+        *auth = candidate;
+    }
+}
+fn latest_auth(slot: usize) -> io::Result<Value> {
+    let original = stored(slot)?;
+    let mut auth = original.clone();
+    for path in [home()?, desktop_home()?] {
+        if let Ok(bytes) = fs::read(path.join("auth.json")) {
+            if let Ok(candidate) = serde_json::from_slice(&bytes) {
+                prefer_newer(&mut auth, candidate);
             }
         }
     }
-    if let Ok(live) = read_live() {
-        if identity(&live).ok() == identity(&auth).ok() {
-            auth = live;
-        }
+    if auth != original {
+        let path = snapshot(slot)?;
+        // Keep the previous encrypted version for recovery.
+        profiles::write_atomic(&dir()?.join("saved-versions").join(format!("{slot}-{}.bin", accounts::now())), &fs::read(&path)?)?;
+        profiles::write_atomic(&path, &profiles::dpapi(&serde_json::to_vec(&auth).map_err(io::Error::other)?, true)?)?;
     }
-    fetch_auth(auth)
+    Ok(auth)
+}
+/// On restart, share only newer credentials for the SAME account. This never
+/// changes which account is selected in Terminal or Desktop.
+pub fn reconcile_desktop_auth() -> io::Result<()> {
+    let dest = desktop_home()?.join("auth.json");
+    let Ok(bytes) = fs::read(&dest) else { return Ok(()) };
+    let Ok(mut auth) = serde_json::from_slice::<Value>(&bytes) else { return Ok(()) };
+    let original = auth.clone();
+    if let Ok(live) = read_live() { prefer_newer(&mut auth, live); }
+    if auth != original {
+        profiles::write_atomic(&profiles::guest_base()?.join("codex-desktop-auth-before-reconcile.bin"), &profiles::dpapi(&bytes, true)?)?;
+        profiles::write_atomic(&dest, &serde_json::to_vec_pretty(&auth).map_err(io::Error::other)?)?;
+    }
+    Ok(())
 }
 fn fetch_auth(auth: Value) -> io::Result<Usage> {
     let id = identity(&auth)?;
@@ -498,6 +540,17 @@ fn fetch_auth(auth: Value) -> io::Result<Usage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refreshed_credentials_never_regress_or_cross_accounts() {
+        let auth = |id: &str, time: &str, token: &str| json!({"tokens":{"account_id":id,"refresh_token":token},"last_refresh":time});
+        let mut saved = auth("a", "2026-12-13T10:00:00Z", "old");
+        let newest = auth("a", "2026-12-13T14:00:00.123Z", "rotated");
+        prefer_newer(&mut saved, newest.clone());
+        prefer_newer(&mut saved, auth("a", "2026-12-13T11:00:00Z", "older-desktop"));
+        prefer_newer(&mut saved, auth("b", "2026-12-14T10:00:00Z", "different-account"));
+        prefer_newer(&mut saved, json!({"tokens":{"account_id":"a"}}));
+        assert_eq!(saved, newest);
+    }
     #[test]
     fn targeted_switch_preserves_the_other_sign_in_and_backs_up_both() {
         let root = std::env::temp_dir().join(format!(

@@ -992,6 +992,7 @@ fn draw_pill(c: &mut C, s: &State, w: f32, h: f32, peek: f32) {
                 .map(|w| percent(w.used))
                 .unwrap_or("—".into())
         ),
+        None if s.active_usage_stale() => s.tr("Usage is out of date").into(),
         None => s.tr("Usage not available yet").into(),
     };
     c.text(
@@ -3261,6 +3262,7 @@ pub fn draw_bubble(
     let caption = match u {
         Some(u) if !u.plan.is_empty() => format!("{} · {}", s.provider_name(), u.plan),
         Some(_) => s.provider_name().to_string(),
+        None if s.active_usage_stale() => s.tr("Usage is out of date").into(),
         None => s.tr("Usage not available yet").into(),
     };
     c.text(

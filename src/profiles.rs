@@ -1067,13 +1067,14 @@ pub fn slot_holding(identity: &str, except: usize) -> Option<usize> {
 }
 /// Claude renews its session while it runs, so the copy taken at the last Save can
 /// stop working. Re-capture the signed-in account into its own slot before leaving it.
-fn refresh_current_slot(except: usize) {
+fn refresh_current_slot(except: usize) -> io::Result<()> {
     // Requires a usable sign-in on disk, so a signed-out Claude never replaces a good copy.
     if let Ok(identity) = crate::usage::current_account_identity() {
         if let Some(slot) = slot_holding(&identity, except) {
-            let _ = capture(slot, &identity);
+            capture(slot, &identity)?;
         }
     }
+    Ok(())
 }
 fn clear_sign_in(dest: &Path) -> io::Result<()> {
     let mut config: Value = json(serde_json::from_slice(&fs::read(dest.join("config.json"))?))?;
@@ -1151,7 +1152,7 @@ pub fn switch(
         crate::backup::checkpoint(&dest)?;
         check_closed()?;
     }
-    refresh_current_slot(index);
+    refresh_current_slot(index)?;
     let backup = base()?.join("last-switch-backup");
     save_snapshot(&dest, &backup)?;
     if let Err(err) = restore_snapshot(&profile, &dest) {

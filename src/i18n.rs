@@ -94,6 +94,7 @@ fn arabic(en: &str) -> Option<&'static str> {
         "{n}h ago" => "منذ {n}س",
         "{n}d ago" => "منذ {n}ي",
         "Usage not available yet" => "الاستخدام غير متاح بعد",
+        "Usage is out of date" => "قراءة الاستخدام قديمة",
         "Live · updated {age}" => "مباشر · آخر تحديث {age}",
         "Waiting for usage…" => "في انتظار بيانات الاستخدام…",
         "Usage updates paused" => "تحديثات الاستخدام متوقفة",
