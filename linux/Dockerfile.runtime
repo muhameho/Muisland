@@ -14,7 +14,7 @@ RUN . /etc/os-release && case "$ID" in \
 # This compositor is headless/pixman only: remove its extra privileges in the
 # disposable test image instead of granting host capabilities to the container.
 RUN getcap "$(readlink -f "$(command -v sway)")"; setcap -r "$(readlink -f "$(command -v sway)")" || true
-RUN command -v dbus-run-session
+RUN command -v dbus-run-session && command -v Xvfb && command -v xauth
 COPY Cargo.toml README.md ./
 COPY docs ./docs
 COPY linux ./linux

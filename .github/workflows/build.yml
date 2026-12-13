@@ -97,6 +97,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: docker build --build-arg DISTRO=${{ matrix.distro }} -f linux/Dockerfile.runtime -t muisland-runtime .
       - run: docker run --rm muisland-runtime
-      - run: docker run --rm muisland-runtime dbus-run-session -- xvfb-run -a python3 -m unittest discover -s linux -p test_ui.py -v
+      - run: docker run --rm muisland-runtime dbus-run-session -- bash linux/x11-test.sh python3 -m unittest discover -s linux -p test_ui.py -v
       - run: docker run --rm --user 65534:65534 --env HOME=/tmp/muisland-test muisland-runtime dbus-run-session -- bash linux/keyring_test.sh
       - run: docker run --rm --user 65534:65534 --env HOME=/tmp/muisland-test muisland-runtime dbus-run-session -- bash linux/wayland-test.sh
