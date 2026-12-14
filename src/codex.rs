@@ -85,6 +85,32 @@ fn current_home_for(target: SwitchTarget) -> io::Result<PathBuf> {
         home()
     }
 }
+/// The home a Save reads. Normally the target's home; but when the user signed
+/// in to a new account in the OTHER home (e.g. `codex login` in Terminal while
+/// switching targets Desktop, or Desktop opened from the Start menu), that
+/// newer, not yet saved sign-in is the one meant to be saved.
+fn save_source(slot: usize, target: SwitchTarget) -> io::Result<PathBuf> {
+    let current = current_home_for(target)?;
+    let other = if current == home()? { desktop_home()? } else { home()? };
+    if !other.join("auth.json").is_file() || (other != home()? && !other.join(".muisland-ready").is_file()) {
+        return Ok(current);
+    }
+    Ok(pick_save_source(current, other, |id| slot_holding(id, slot).is_some()))
+}
+fn pick_save_source(current: PathBuf, other: PathBuf, saved_elsewhere: impl Fn(&str) -> bool) -> PathBuf {
+    let modified = |home: &PathBuf| fs::metadata(home.join("auth.json")).and_then(|m| m.modified()).ok();
+    let current_saved = identity_at(current.clone()).map_or(true, |id| saved_elsewhere(&id));
+    let other_new = identity_at(other.clone()).is_ok_and(|id| !saved_elsewhere(&id));
+    if current_saved && other_new && modified(&other) > modified(&current) {
+        other
+    } else {
+        current
+    }
+}
+/// The account a Save of this slot would store.
+pub fn identity_to_save(slot: usize, target: SwitchTarget) -> io::Result<String> {
+    identity_at(save_source(slot, target)?)
+}
 pub fn account_identity(slot: usize) -> io::Result<String> {
     identity(&stored(slot)?)
 }
@@ -170,7 +196,8 @@ fn require_file_store_at(home: &std::path::Path) -> io::Result<()> {
     }
 }
 pub fn save_for(slot: usize, target: SwitchTarget) -> io::Result<()> {
-    let source = current_home_for(target)?;
+    let _guard = sign_in_lock();
+    let source = save_source(slot, target)?;
     require_file_store_at(&source)?;
     let first = fs::read(source.join("auth.json"))?;
     let mut auth: Value = serde_json::from_slice(&first).map_err(io::Error::other)?;
@@ -200,6 +227,7 @@ pub fn switch_for(slot: usize, target: SwitchTarget) -> io::Result<()> {
     if target.desktop() {
         prepare_desktop_home()?;
     }
+    let _guard = sign_in_lock();
     if target.terminal() && !profiles::codex_isolated_or_closed()? {
         return Err(io::Error::other("Open Codex Desktop from General once to separate its sign-in before switching Terminal. Use the Codex Desktop (Muisland) shortcut afterwards."));
     }
@@ -285,6 +313,7 @@ fn apply_sign_ins(files: &[(PathBuf, Option<Vec<u8>>)]) -> io::Result<()> {
     Ok(())
 }
 pub fn rollback() -> io::Result<()> {
+    let _guard = sign_in_lock();
     let backup = dir()?.join("previous-targets.bin");
     if backup.exists() {
         let rows: Vec<Value> = serde_json::from_slice(&profiles::dpapi(&fs::read(backup)?, false)?)
@@ -444,19 +473,105 @@ fn latest_auth(slot: usize) -> io::Result<Value> {
     }
     Ok(auth)
 }
+/// Serializes every write to the live sign-ins and saved slots, so a background
+/// sync can never put an outgoing account back over a switch in progress.
+static SIGN_IN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn sign_in_lock() -> std::sync::MutexGuard<'static, ()> {
+    SIGN_IN_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// Codex renews a ChatGPT sign-in after about eight days; a saved copy older
+/// than this has likely been replaced by a rotated refresh token elsewhere.
+const STALE_SECONDS: u64 = 8 * 24 * 60 * 60;
+fn live_homes() -> io::Result<Vec<PathBuf>> {
+    let mut homes = vec![home()?];
+    let desktop = desktop_home()?;
+    if desktop.join(".muisland-ready").is_file() {
+        homes.push(desktop);
+    }
+    Ok(homes)
+}
+/// Gives every home that holds the SAME account the newest refresh of it.
+/// Refresh tokens are single-use, so Terminal and Desktop sharing one account
+/// must never keep different copies. Never changes which account a home holds.
+fn sync_homes(homes: &[PathBuf]) -> io::Result<()> {
+    let live: Vec<(PathBuf, Vec<u8>, Value)> = homes
+        .iter()
+        .filter_map(|home| {
+            let path = home.join("auth.json");
+            let bytes = fs::read(&path).ok()?;
+            let auth: Value = serde_json::from_slice(&bytes).ok()?;
+            identity(&auth).ok()?;
+            Some((path, bytes, auth))
+        })
+        .collect();
+    for (path, bytes, auth) in &live {
+        let mut newest = auth.clone();
+        for (_, _, other) in &live {
+            prefer_newer(&mut newest, other.clone());
+        }
+        // Skip a file Codex rewrote since it was read: its copy wins next pass.
+        if newest != *auth && fs::read(path).ok().as_ref() == Some(bytes) {
+            profiles::write_atomic(path, &serde_json::to_vec_pretty(&newest).map_err(io::Error::other)?)?;
+        }
+    }
+    Ok(())
+}
+fn sync_unlocked() -> io::Result<()> {
+    sync_homes(&live_homes()?)?;
+    for slot in 1..=accounts::MAX_ACCOUNTS {
+        // One unreadable slot must not stop the others from being kept current.
+        if saved(slot) {
+            let _ = latest_auth(slot);
+        }
+    }
+    Ok(())
+}
+/// Keeps Terminal, Desktop and the saved slots on the newest refresh of each
+/// account. Cheap when nothing changed: it only reads file timestamps.
+pub fn sync_sign_ins() -> io::Result<()> {
+    static SEEN: std::sync::Mutex<Vec<(PathBuf, Option<std::time::SystemTime>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let _guard = sign_in_lock();
+    let stamps: Vec<_> = live_homes()?
+        .into_iter()
+        .map(|home| {
+            let modified = fs::metadata(home.join("auth.json")).and_then(|m| m.modified()).ok();
+            (home, modified)
+        })
+        .collect();
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if *seen == stamps {
+        return Ok(());
+    }
+    sync_unlocked()?;
+    // Record the stamps after our own writes so they do not trigger another pass.
+    *seen = stamps
+        .into_iter()
+        .map(|(home, _)| {
+            let modified = fs::metadata(home.join("auth.json")).and_then(|m| m.modified()).ok();
+            (home, modified)
+        })
+        .collect();
+    Ok(())
+}
+/// True when the saved sign-in is old and no open Codex holds this account,
+/// so its refresh token may already have been replaced and rejected.
+pub fn likely_expired(slot: usize) -> bool {
+    let Ok(auth) = stored(slot) else { return false };
+    let Ok(id) = identity(&auth) else { return false };
+    let live = live_homes().unwrap_or_default().iter().any(|home| {
+        identity_at(home.clone()).ok().as_deref() == Some(id.as_str())
+    });
+    !live && is_stale(&auth, accounts::now())
+}
+fn is_stale(auth: &Value, now: u64) -> bool {
+    now.saturating_sub(refreshed_at(auth)) > STALE_SECONDS
+}
 /// On restart, share only newer credentials for the SAME account. This never
 /// changes which account is selected in Terminal or Desktop.
 pub fn reconcile_desktop_auth() -> io::Result<()> {
-    let dest = desktop_home()?.join("auth.json");
-    let Ok(bytes) = fs::read(&dest) else { return Ok(()) };
-    let Ok(mut auth) = serde_json::from_slice::<Value>(&bytes) else { return Ok(()) };
-    let original = auth.clone();
-    if let Ok(live) = read_live() { prefer_newer(&mut auth, live); }
-    if auth != original {
-        profiles::write_atomic(&profiles::guest_base()?.join("codex-desktop-auth-before-reconcile.bin"), &profiles::dpapi(&bytes, true)?)?;
-        profiles::write_atomic(&dest, &serde_json::to_vec_pretty(&auth).map_err(io::Error::other)?)?;
-    }
-    Ok(())
+    let _guard = sign_in_lock();
+    sync_homes(&live_homes()?)
 }
 fn fetch_auth(auth: Value) -> io::Result<Usage> {
     let id = identity(&auth)?;
@@ -626,6 +741,79 @@ mod tests {
         .is_err());
         assert_eq!(fs::read(desktop.join("auth.json")).unwrap(), b"both-e");
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn homes_share_the_newest_refresh_of_the_same_account_only() {
+        let root = std::env::temp_dir().join(format!(
+            "muisland-codex-sync-{}-{}",
+            std::process::id(),
+            accounts::now()
+        ));
+        let (terminal, desktop) = (root.join("terminal"), root.join("desktop"));
+        fs::create_dir_all(&terminal).unwrap();
+        fs::create_dir_all(&desktop).unwrap();
+        let auth = |id: &str, time: &str, token: &str| {
+            serde_json::to_vec(&json!({"tokens":{"account_id":id,"refresh_token":token},"last_refresh":time})).unwrap()
+        };
+        let read = |home: &PathBuf| -> Value {
+            serde_json::from_slice(&fs::read(home.join("auth.json")).unwrap()).unwrap()
+        };
+        // Desktop rotated the shared token: Terminal must pick it up.
+        fs::write(terminal.join("auth.json"), auth("a", "2026-12-01T10:00:00Z", "old")).unwrap();
+        fs::write(desktop.join("auth.json"), auth("a", "2026-12-09T10:00:00Z", "rotated")).unwrap();
+        let homes = [terminal.clone(), desktop.clone()];
+        sync_homes(&homes).unwrap();
+        assert_eq!(read(&terminal)["tokens"]["refresh_token"], "rotated");
+        // And the other way round, when Terminal refreshes first.
+        fs::write(terminal.join("auth.json"), auth("a", "2026-12-12T10:00:00Z", "terminal")).unwrap();
+        sync_homes(&homes).unwrap();
+        assert_eq!(read(&desktop)["tokens"]["refresh_token"], "terminal");
+        // Different accounts are never touched.
+        fs::write(desktop.join("auth.json"), auth("b", "2026-12-13T10:00:00Z", "other")).unwrap();
+        sync_homes(&homes).unwrap();
+        assert_eq!(read(&terminal)["tokens"]["account_id"], "a");
+        assert_eq!(read(&desktop)["tokens"]["account_id"], "b");
+        // A home being rewritten (unreadable) is skipped, not overwritten.
+        fs::write(desktop.join("auth.json"), b"{partial").unwrap();
+        sync_homes(&homes).unwrap();
+        assert_eq!(fs::read(desktop.join("auth.json")).unwrap(), b"{partial");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn save_reads_the_newer_unsaved_sign_in_from_the_other_home() {
+        let root = std::env::temp_dir().join(format!(
+            "muisland-codex-save-{}-{}",
+            std::process::id(),
+            accounts::now()
+        ));
+        let (desktop, terminal) = (root.join("desktop"), root.join("terminal"));
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(&terminal).unwrap();
+        let write = |home: &PathBuf, id: &str| {
+            fs::write(home.join("auth.json"), serde_json::to_vec(&json!({"tokens":{"account_id":id}})).unwrap()).unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        let saved = |id: &str| id == "a";
+        // Desktop still holds saved "a"; the user signed in to "b" in Terminal.
+        write(&desktop, "a");
+        write(&terminal, "b");
+        assert_eq!(pick_save_source(desktop.clone(), terminal.clone(), saved), terminal);
+        // An unsaved account in the target's own home always wins.
+        write(&desktop, "c");
+        assert_eq!(pick_save_source(desktop.clone(), terminal.clone(), saved), desktop);
+        // An older leftover sign-in in the other home is never picked.
+        write(&terminal, "b");
+        write(&desktop, "a");
+        assert_eq!(pick_save_source(desktop.clone(), terminal.clone(), saved), desktop);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn old_saved_sign_ins_are_flagged_as_likely_expired() {
+        let auth = json!({"tokens":{"account_id":"a"},"last_refresh":"2026-11-19T13:01:43.874769Z"});
+        let refreshed = crate::usage::parse_time("2026-11-19T13:01:43Z").unwrap();
+        assert!(!is_stale(&auth, refreshed + 24 * 60 * 60));
+        assert!(is_stale(&auth, refreshed + 9 * 24 * 60 * 60));
+        assert!(is_stale(&json!({"tokens":{"account_id":"a"}}), refreshed));
     }
     #[test]
     fn codex_quotas_keep_missing_windows_unavailable() {

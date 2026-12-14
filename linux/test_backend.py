@@ -64,6 +64,17 @@ class LinuxBackendTests(unittest.TestCase):
         service.check_limits()
         self.assertIsNone(service.state()["usage_alert"])
 
+    def test_auto_switch_to_an_expired_codex_sign_in_waits_for_confirmation(self):
+        service = backend.Service(preview=True)
+        service.settings.update(provider="codex", auto_switch=True, pause_for_work=False)
+        service.settings["codex"][0]["usage"]["session"]["used"] = 90
+        with patch.object(backend.Service, "codex_likely_expired", return_value=True):
+            service.check_limits()
+        alert = service.state()["usage_alert"]
+        self.assertIsNotNone(alert["slot"])
+        self.assertIsNone(alert["due"])
+        self.assertIn("may have expired", alert["warning"])
+
     def test_vault_is_authenticated_and_private(self):
         self.vault.write_json("profiles/one.bin", {"account": "sample"})
         path = self.vault.root / "profiles/one.bin"
@@ -189,6 +200,61 @@ class LinuxBackendTests(unittest.TestCase):
             service.handle("rollback", {"confirmed": True})
             self.assertEqual(json.loads(auth.read_bytes()), second)
             self.assertEqual((work / "keep").read_text(), "work")
+
+    def test_codex_homes_share_the_newest_refresh_of_one_account_only(self):
+        terminal, desktop = self.root / "terminal", self.root / "desktop"
+        terminal.mkdir()
+        desktop.mkdir()
+
+        def write(home, account, when, token):
+            (home / "auth.json").write_text(json.dumps({"tokens": {"account_id": account, "refresh_token": token}, "last_refresh": when}))
+
+        def token(home):
+            return json.loads((home / "auth.json").read_text())["tokens"]
+
+        write(terminal, "a", "2026-12-01T10:00:00Z", "old")
+        write(desktop, "a", "2026-12-09T10:00:00.434882800Z", "rotated")
+        backend.sync_codex_homes([terminal, desktop])
+        self.assertEqual(token(terminal)["refresh_token"], "rotated")
+        write(terminal, "a", "2026-12-12T10:00:00Z", "terminal")
+        backend.sync_codex_homes([terminal, desktop])
+        self.assertEqual(token(desktop)["refresh_token"], "terminal")
+        write(desktop, "b", "2026-12-13T10:00:00Z", "other")
+        backend.sync_codex_homes([terminal, desktop])
+        self.assertEqual((token(terminal)["account_id"], token(desktop)["account_id"]), ("a", "b"))
+        (desktop / "auth.json").write_text("{partial")
+        backend.sync_codex_homes([terminal, desktop])
+        self.assertEqual((desktop / "auth.json").read_text(), "{partial")
+
+    def test_codex_save_reads_the_newer_unsaved_sign_in_from_the_other_home(self):
+        desktop, terminal = self.root / "desktop", self.root / "terminal"
+        desktop.mkdir()
+        terminal.mkdir()
+        stamp = [1_000_000_000]
+
+        def write(home, account):
+            path = home / "auth.json"
+            path.write_text(json.dumps({"tokens": {"account_id": account}}))
+            stamp[0] += 10**9
+            os.utime(path, ns=(stamp[0], stamp[0]))
+
+        saved = lambda identity: identity == "a"
+        write(desktop, "a")
+        write(terminal, "b")
+        self.assertEqual(backend.pick_codex_save_source(desktop, terminal, saved), terminal)
+        write(desktop, "c")
+        self.assertEqual(backend.pick_codex_save_source(desktop, terminal, saved), desktop)
+        write(terminal, "b")
+        write(desktop, "a")
+        self.assertEqual(backend.pick_codex_save_source(desktop, terminal, saved), desktop)
+
+    def test_old_codex_sign_ins_are_flagged_as_likely_expired(self):
+        auth = {"tokens": {"account_id": "a"}, "last_refresh": "2026-11-19T13:01:43.874769Z"}
+        refreshed = backend.codex_refreshed_at(auth)
+        self.assertGreater(refreshed, 0)
+        self.assertFalse(backend.codex_is_stale(auth, refreshed + 86400))
+        self.assertTrue(backend.codex_is_stale(auth, refreshed + 9 * 86400))
+        self.assertTrue(backend.codex_is_stale({"tokens": {"account_id": "a"}}, refreshed))
 
     def test_codex_limits_missing_is_not_zero(self):
         value = backend.codex_limits(
