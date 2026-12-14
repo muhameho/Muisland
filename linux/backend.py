@@ -326,6 +326,84 @@ def codex_identity(auth):
     return value
 
 
+# Codex renews a ChatGPT sign-in after about eight days; an older saved copy
+# has likely been replaced by a rotated (single-use) refresh token elsewhere.
+CODEX_STALE_SECONDS = 8 * 24 * 60 * 60
+
+
+def codex_refreshed_at(auth):
+    value = auth.get("last_refresh") if isinstance(auth, dict) else None
+    if not isinstance(value, str):
+        return 0
+    # Codex writes up to nine fractional digits; Python parses at most six.
+    head, _, rest = value.rstrip("Z").partition(".")
+    try:
+        return datetime.datetime.fromisoformat(head + ("." + rest[:6] if rest else "") + "+00:00").timestamp()
+    except ValueError:
+        return 0
+
+
+def codex_newer(auth, candidate):
+    """The newer refresh of the SAME account; never crosses accounts."""
+    try:
+        same = codex_identity(auth) == codex_identity(candidate)
+    except (ValueError, AttributeError):
+        return auth
+    return candidate if same and codex_refreshed_at(candidate) > codex_refreshed_at(auth) else auth
+
+
+def codex_is_stale(auth, now=None):
+    return (now if now is not None else time.time()) - codex_refreshed_at(auth) > CODEX_STALE_SECONDS
+
+
+def sync_codex_homes(homes):
+    """Give every home holding the same account its newest refresh. Refresh
+    tokens are single-use, so Terminal and Desktop must never keep different
+    copies of one account. Never changes which account a home holds."""
+    live = []
+    for home in homes:
+        path = Path(home) / "auth.json"
+        try:
+            raw = path.read_bytes()
+            auth = json.loads(raw)
+            codex_identity(auth)
+        except (OSError, ValueError, AttributeError):
+            continue
+        live.append((path, raw, auth))
+    for path, raw, auth in live:
+        newest = auth
+        for _, _, other in live:
+            newest = codex_newer(newest, other)
+        # Skip a file Codex rewrote since it was read: its copy wins next pass.
+        try:
+            unchanged = path.read_bytes() == raw
+        except OSError:
+            unchanged = False
+        if newest is not auth and unchanged:
+            atomic(path, json.dumps(newest, indent=2).encode())
+
+
+def pick_codex_save_source(current, other, saved_elsewhere):
+    """Normally the target's home; the other home only when it holds a newer,
+    not yet saved sign-in while the target's home holds a saved one."""
+    def identity_of(home):
+        try:
+            return codex_identity(json.loads((Path(home) / "auth.json").read_bytes()))
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def modified(home):
+        try:
+            return (Path(home) / "auth.json").stat().st_mtime_ns
+        except OSError:
+            return -1
+
+    mine, theirs = identity_of(current), identity_of(other)
+    if (mine is None or saved_elsewhere(mine)) and theirs is not None and not saved_elsewhere(theirs) and modified(other) > modified(current):
+        return other
+    return current
+
+
 def limit_window(value):
     if not isinstance(value, dict):
         return None
@@ -1436,6 +1514,81 @@ class Service:
             return codex_desktop.home()
         return codex_home()
 
+    def codex_live_homes(self):
+        homes = [codex_home()]
+        if (codex_desktop.home() / ".muisland-ready").is_file():
+            homes.append(codex_desktop.home())
+        return homes
+
+    def codex_save_source(self, row):
+        current = self.codex_current_home()
+        other = codex_desktop.home() if current == codex_home() else codex_home()
+        if other != codex_home() and not (other / ".muisland-ready").is_file():
+            return current
+        return pick_codex_save_source(current, other, lambda identity: any(a is not row and not a.get("draft") and a.get("identity") == identity for a in self.settings["codex"]))
+
+    def capture_codex(self):
+        """Keep Terminal, Desktop and saved slots on the newest refresh of each
+        account, so a rotated refresh token is never lost on the next switch."""
+        if self.preview:
+            return
+        homes = self.codex_live_homes()
+        sync_codex_homes(homes)
+        live = []
+        for home in homes:
+            try:
+                live.append(json.loads((home / "auth.json").read_bytes()))
+            except (OSError, ValueError):
+                pass
+        for row in self.settings["codex"]:
+            name = self.snapshot_name("codex", row["slot"])
+            if row.get("draft") or not self.vault.exists(name):
+                continue
+            try:
+                saved = self.vault.read_json(name)
+                newest = saved
+                for auth in live:
+                    newest = codex_newer(newest, auth)
+                if newest is not saved:
+                    self.vault.save_profile(name, json.dumps(newest, indent=2).encode())
+            except (OSError, ValueError, RuntimeError):
+                pass
+
+    def sync_codex(self):
+        """Cheap when nothing changed: compares auth.json timestamps only."""
+        def stamps():
+            result = []
+            for home in self.codex_live_homes():
+                try:
+                    result.append((str(home), (home / "auth.json").stat().st_mtime_ns))
+                except OSError:
+                    result.append((str(home), None))
+            return result
+        with self.lock:
+            if self.busy or self.preview:
+                return
+            seen = stamps()
+            if getattr(self, "codex_stamps", None) == seen:
+                return
+            self.capture_codex()
+            self.codex_stamps = stamps()
+
+    def codex_likely_expired(self, row):
+        if self.preview or row.get("draft"):
+            return False
+        try:
+            saved = self.vault.read_json(self.snapshot_name("codex", row["slot"]))
+            identity = codex_identity(saved)
+        except (OSError, ValueError, RuntimeError):
+            return False
+        for home in self.codex_live_homes():
+            try:
+                if codex_identity(json.loads((home / "auth.json").read_bytes())) == identity:
+                    return False
+            except (OSError, ValueError):
+                pass
+        return codex_is_stale(saved)
+
     def account_is_current(self, provider, row):
         identity = row.get("identity")
         if not identity or identity != self.current(provider):
@@ -1476,7 +1629,7 @@ class Service:
 
     def operate_codex(self, action, row):
         if action == "save":
-            folder = self.codex_current_home()
+            folder = self.codex_save_source(row)
             require_file_store(folder)
             first = (folder / "auth.json").read_bytes()
             identity = codex_identity(json.loads(first))
@@ -1496,6 +1649,8 @@ class Service:
             values = [base64.b64decode(item["auth"], validate=True) if item["auth"] is not None else None for item in backup]
         else:
             names = [name for name in ("desktop", "terminal") if (self.switches_desktop("codex") if name == "desktop" else self.switches_terminal("codex"))] if action == "switch" else ["terminal"]
+            # Keep rotated refresh tokens of every account before replacing a home.
+            self.capture_codex()
             saved = self.vault.read("codex/previous.bin" if action == "rollback" else self.snapshot_name("codex", row["slot"]))
             codex_identity(json.loads(saved))
             values = [saved for _ in names]
@@ -1627,6 +1782,7 @@ class Service:
                         "error": self.errors.get((p, a["slot"]), ""),
                         "provider": p,
                         "switch_needed": current is not None and current == a.get("identity") and not self.account_is_current(p, a),
+                        "stale": p == "codex" and self.codex_likely_expired(a),
                     }
                 )
             return {
@@ -1677,6 +1833,10 @@ class Service:
     def poll(self):
         if self.preview or self.busy:
             return
+        try:
+            self.sync_codex()
+        except (OSError, ValueError, RuntimeError):
+            pass
         self.cloud.tick()
         self.refresh_local_usage(self.current("claude"))
         if not self.network:
@@ -1877,6 +2037,8 @@ class Service:
                 return
             self.alerted.add(key)
             may_work = p == "codex" or (not self.preview and bool(claude_processes()))
+            # Never switch on a timer to a sign-in that may already be rejected.
+            stale = bool(target) and p == "codex" and self.codex_likely_expired(target)
             self.usage_alert = {
                 "id": str(time.time_ns()),
                 "provider": p,
@@ -1885,11 +2047,13 @@ class Service:
                 "name": target["name"] if target else "",
                 "due": (
                     time.time() + 15
-                    if target and not (self.settings["pause_for_work"] and may_work)
+                    if target and not stale and not (self.settings["pause_for_work"] and may_work)
                     else None
                 ),
                 "warning": (
-                    "Open projects and unsaved work may stop. Idle detection is not guaranteed."
+                    "This saved sign-in is old and may have expired, so Codex may ask you to sign in. Sign in to the same account and Muisland keeps the new sign-in automatically."
+                    if stale
+                    else "Open projects and unsaved work may stop. Idle detection is not guaranteed."
                     if target
                     else (
                         "Usage threshold reached. No account with fresh, lower usage is available."

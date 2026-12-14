@@ -176,7 +176,8 @@ pub enum Outcome {
     Reopened,
     BrowserOpened,
     NeedsClose(Op),
-    NeedsSwitch(usize),
+    /// The flag is true when the saved Codex sign-in has likely expired.
+    NeedsSwitch(usize, bool),
     Already(usize),
     /// Claude reopened signed out locally; the payload is the slot that kept its account.
     SignIn(usize),
@@ -241,6 +242,8 @@ pub struct State {
     pub worker: Option<Receiver<Result<Outcome, String>>>,
     pub sync: Option<Receiver<SyncResult>>,
     sync_next: f32,
+    /// The switch dialog for this account shows the expired sign-in warning.
+    pub switch_stale: Option<usize>,
     polls: std::collections::HashMap<usize, PollState>,
     generation: u64,
     pub clock: Instant,
@@ -741,6 +744,11 @@ fn sync(s: &mut State) {
     let (tx, rx) = mpsc::channel();
     s.sync = Some(rx);
     profiles::spawn_worker(move || {
+        // Capture rotated Codex refresh tokens before another sign-in replaces
+        // them, whichever provider is shown. A no-op when nothing changed.
+        if !preview {
+            let _ = codex::sync_sign_ins();
+        }
         let current = if preview {
             Some("preview-1".into())
         } else if provider == 1 {
@@ -807,6 +815,12 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
     s.edit_focus = false;
     let preview = s.preview;
     let active = s.active;
+    // Confirming the dialog that showed the expiry warning accepts it.
+    let stale_seen = match (op, &s.view) {
+        (Op::Switch(i), View::SwitchConfirm(v)) if i == *v => s.switch_stale == Some(i),
+        _ => false,
+    };
+    s.switch_stale = None;
     let expected_source = if matches!(s.view, View::AutoSwitch(_)) {
         s.active
             .and_then(|i| s.identities.get(i))
@@ -883,8 +897,10 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
                 {
                     return Ok(Outcome::Already(i));
                 }
-                if !confirmed {
-                    return Ok(Outcome::NeedsSwitch(i));
+                let stale = provider == 1 && !preview && target != SwitchTarget::Browser
+                    && codex::likely_expired(slot);
+                if !confirmed || (stale && !stale_seen) {
+                    return Ok(Outcome::NeedsSwitch(i, stale));
                 }
             }
             if provider == 0
@@ -906,7 +922,7 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
                 // Codex cannot be sent to a sign-in screen from here, so saving an
                 // account that another entry already holds would only duplicate it.
                 if matches!(op, Op::Save(_)) {
-                    if let Some(other) = codex::current_identity_for(target)
+                    if let Some(other) = codex::identity_to_save(slot, target)
                         .ok()
                         .and_then(|id| codex::slot_holding(&id, slot))
                     {
@@ -2462,8 +2478,9 @@ unsafe fn frame(hwnd: HWND, s: &mut State) -> bool {
                     .replace("{app}", provider);
                 notice(s, title, body, false);
             }
-            Ok(Outcome::NeedsSwitch(i)) => {
+            Ok(Outcome::NeedsSwitch(i, stale)) => {
                 s.status.clear();
+                s.switch_stale = stale.then_some(i);
                 if s.open {
                     navigate(s, View::SwitchConfirm(i), false);
                     s.focus = Action::Cancel;
@@ -3301,6 +3318,7 @@ pub fn initial(preview: bool, anchor: f32, top: i32) -> State {
         worker: None,
         sync: None,
         sync_next: 0.,
+        switch_stale: None,
         polls: std::collections::HashMap::new(),
         generation: 0,
         clock: now,
@@ -3517,6 +3535,8 @@ pub fn export_previews(folder: &std::path::Path) -> std::io::Result<()> {
         ("account-name", 4, 0),
         ("switch-confirm", 4, 0),
         ("remove-account", 4, 0),
+        ("codex-expired-switch", 4, 0),
+        ("codex-expired-switch-arabic", 4, 1),
         ("quit-confirm", 4, 0),
         ("handoff-switch", 4, 0),
         ("handoff-continue", 4, 0),
@@ -3584,6 +3604,11 @@ pub fn export_previews(folder: &std::path::Path) -> std::io::Result<()> {
             }
             "switch-confirm" => s.view = View::SwitchConfirm(1),
             "remove-account" => s.view = View::Remove(1, "Work".into()),
+            "codex-expired-switch" | "codex-expired-switch-arabic" => {
+                s.settings.provider = 1;
+                s.switch_stale = Some(1);
+                s.view = View::SwitchConfirm(1);
+            }
             "quit-confirm" => s.view = View::QuitConfirm,
             "handoff-switch" => s.view = View::SwitchConfirm(1),
             "handoff-continue" => {
@@ -4751,7 +4776,7 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(2))
             .unwrap()
             .unwrap();
-        assert!(matches!(result, Outcome::NeedsSwitch(1)));
+        assert!(matches!(result, Outcome::NeedsSwitch(1, false)));
     }
     #[test]
     fn metric_chooses_the_requested_window() {

@@ -1288,6 +1288,12 @@ fn draw_view(c: &mut C, s: &State, m: &mut Mem, view: &View) {
                 body.push(' ');
                 body.push_str(s.tr("The browser profile will open too."));
             }
+            if s.settings.provider == 1 && s.switch_stale == Some(*i) {
+                body = format!(
+                    "{} {body}",
+                    s.tr("This saved sign-in is old and may have expired, so Codex may ask you to sign in. Sign in to the same account and Muisland keeps the new sign-in automatically.")
+                );
+            }
             dialog(
                 c,
                 s,
