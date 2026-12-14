@@ -89,6 +89,17 @@ try {
         codex_accounts = @(@{ slot = 3; name = 'Work' })
     })
     $sourceHash = (Get-FileHash -LiteralPath (Join-Path $source 'account-1\Network\Cookies')).Hash
+    # Exercise a packed profile while the cookie fixture below also verifies
+    # that export never modifies the original encrypted cookie file.
+    $packedFiles = @{}
+    foreach ($relative in @('Local State', 'Network/Cookies', 'Network/Cookies-wal')) {
+        $protectedPath = Join-Path $source ('account-1\' + $relative.Replace('/', '\'))
+        if (Test-Path -LiteralPath $protectedPath) {
+            $packedFiles[$relative] = [MuislandTransfer]::Unprotect([IO.File]::ReadAllBytes($protectedPath))
+        }
+    }
+    Write-Protected (Join-Path $source 'account-1\session-pack.bin') (Get-JsonBytes $packedFiles)
+    Remove-Item -LiteralPath (Join-Path $source 'account-1\Local State')
     $archive = Join-Path $root 'accounts.muisland'
     Assert ((Export-Accounts $source $archive $password) -eq 2) 'Both providers must export.'
     $choices = @(Get-ExportChoices $source)
