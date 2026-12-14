@@ -27,7 +27,8 @@
       .member-actions .btn { flex:1; }
       .member-choice { display:flex; gap:10px; align-items:center; margin:14px 0; font-size:12px; color:var(--muted); }
       :root {
-        --font: Inter, "Segoe UI Variable Text", "Segoe UI", "Noto Sans", "Noto Sans Arabic", "DejaVu Sans", "Liberation Sans", system-ui, sans-serif;
+        --font: "Segoe UI Variable Text", "Segoe UI", Inter, "Noto Sans", "Noto Sans Arabic", "DejaVu Sans", "Liberation Sans", system-ui, sans-serif;
+        --font-display: "Segoe UI Variable Display", "Segoe UI", Inter, "Noto Sans", "Noto Sans Arabic", "DejaVu Sans", "Liberation Sans", system-ui, sans-serif;
         --spring: cubic-bezier(0.34, 1.45, 0.5, 1);
         --ease: cubic-bezier(0.22, 1, 0.36, 1);
         --dir: 1;
@@ -48,6 +49,7 @@
       html[dir="rtl"] {
         --dir: -1;
         --font: "Segoe UI Variable Text", "Segoe UI", "Noto Sans Arabic", "Noto Naskh Arabic", Inter, system-ui, sans-serif;
+        --font-display: "Segoe UI Variable Display", "Segoe UI", "Noto Sans Arabic", "Noto Naskh Arabic", Inter, system-ui, sans-serif;
       }
       * {
         box-sizing: border-box;
@@ -86,16 +88,16 @@
 
       /* Buttons */
       .btn {
-        height: 44px;
-        border-radius: 14px;
+        height: 42px;
+        border-radius: 13px;
         background: var(--raised);
-        padding: 0 18px;
+        padding: 0 16px;
         font-weight: 650;
-        font-size: 14.5px;
+        font-size: 13.5px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 8px;
+        gap: 7px;
         white-space: nowrap;
         transition:
           transform 0.35s var(--spring),
@@ -104,7 +106,11 @@
           opacity 0.2s;
       }
       .btn:hover {
-        filter: brightness(var(--hover, 1.14));
+        background: color-mix(in srgb, var(--raised) 94%, var(--text));
+      }
+      .btn svg {
+        width: 16px;
+        height: 16px;
       }
       .btn:active {
         transform: scale(0.96);
@@ -114,13 +120,21 @@
         cursor: progress;
       }
       .btn.primary {
-        background: linear-gradient(135deg, var(--accent), var(--accent2));
+        background: linear-gradient(90deg, var(--accent), var(--accent2));
         color: var(--on-accent);
-        box-shadow: 0 8px 22px -12px var(--accent);
+      }
+      html[dir="rtl"] .btn.primary {
+        background: linear-gradient(270deg, var(--accent), var(--accent2));
+      }
+      .btn.primary:hover {
+        filter: brightness(var(--hover, 1.1));
       }
       .btn.danger {
-        background: var(--danger-soft);
+        background: color-mix(in srgb, var(--danger) 12%, transparent);
         color: var(--danger);
+      }
+      .btn.danger:hover {
+        background: color-mix(in srgb, var(--danger) 20%, transparent);
       }
       .btn.ghost {
         background: transparent;
@@ -134,9 +148,9 @@
         margin-bottom: 8px;
       }
       .icon-btn {
-        width: 40px;
-        height: 40px;
-        border-radius: 12px;
+        width: 34px;
+        height: 34px;
+        border-radius: 13px;
         display: grid;
         place-items: center;
         color: var(--muted);
@@ -157,6 +171,8 @@
         color: var(--accent);
       }
       .icon-btn svg {
+        width: 18px;
+        height: 18px;
         transition: transform 0.6s var(--spring);
       }
       .icon-btn.on .gear {
@@ -169,59 +185,70 @@
       /* Panel */
       .surface {
         position: relative;
-        width: 420px;
-        height: 628px;
-        border-radius: 28px;
-        background:
-          radial-gradient(130% 55% at 0% 0%, var(--accent-glow), transparent 62%),
-          var(--bg);
-        box-shadow: inset 0 0 0 1px var(--edge);
+        width: 392px;
+        height: 600px;
+        margin: 14px;
+        border-radius: 26px;
+        background: color-mix(in srgb, var(--bg) 65%, var(--surface));
+        box-shadow:
+          inset 0 0 0 1px var(--edge),
+          0 6px 14px -4px var(--shadow);
         display: flex;
         flex-direction: column;
-        padding: 18px 18px 14px;
+        padding: 13px 16px 14px;
         overflow: hidden;
       }
-      html[dir="rtl"] .surface {
-        background:
-          radial-gradient(130% 55% at 100% 0%, var(--accent-glow), transparent 62%),
-          var(--bg);
-      }
-      .row.col.switch-target { background: transparent; padding-inline: 0; margin-bottom: 10px; }
-      .handoff-box { margin: 14px 0; padding: 14px; border-radius: 16px; background: var(--surface); text-align: start; }
-      .handoff-box p, .handoff-box small { color: var(--muted); font-size: 11.5px; }
-      .handoff-box p { margin: 6px 0 10px; line-height: 1.5; }
-      .handoff-actions, .handoff-project { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
-      .handoff-actions .btn { height: 36px; font-size: 12px; }
+      .row.col.switch-target { background: transparent; padding: 0; min-height: 0; gap: 6px; margin-bottom: 16px; }
+      .row.col.switch-target .lbl b { font-size: 13px; font-weight: 600; line-height: 22px; }
+      .handoff-box { margin: 14px 0; padding: 11px 12px 10px; border-radius: 16px; background: color-mix(in srgb, var(--accent) 7%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent); text-align: start; }
+      .handoff-box > b { display: flex; align-items: center; gap: 10px; margin-inline-start: 2px; font-size: 13.5px; font-weight: 650; line-height: 22px; }
+      .handoff-box > b svg { color: var(--accent); flex: none; }
+      .handoff-box p, .handoff-box small { color: var(--muted); font-size: 11.5px; font-weight: 450; }
+      .handoff-box p { margin: 3px 2px 8px; line-height: 1.4; }
+      .handoff-actions, .handoff-project { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+      .handoff-actions .btn { flex: 1; height: 32px; padding: 0 8px; }
       .handoff-project .ellipsis { min-width: 0; flex: 1; font-size: 11px; }
       .dialog:has(.handoff-box) { overflow-y: auto; min-height: 0; }
 
+      /* No compositor: fill the window instead of leaving a shadow margin. */
+      .opaque .surface {
+        width: 420px;
+        height: 628px;
+        margin: 0;
+        border-radius: 0;
+        box-shadow: none;
+        padding: 27px 30px 28px;
+      }
       .header {
         display: flex;
         align-items: center;
-        gap: 12px;
-        height: 46px;
+        gap: 6px;
+        height: 34px;
         flex: none;
       }
       .logo {
-        width: 42px;
-        height: 42px;
-        border-radius: 13px;
+        width: 30px;
+        height: 30px;
+        border-radius: 10px;
         flex: none;
         display: grid;
         place-items: center;
-        background: linear-gradient(135deg, var(--accent), var(--accent2));
+        background: linear-gradient(90deg, var(--accent), var(--accent2));
         color: var(--on-accent);
-        box-shadow: 0 8px 20px -10px var(--accent);
+        margin-top: -2px;
       }
       .brand {
         flex: 1;
         min-width: 0;
+        margin: -2px 0 0;
+        margin-inline-start: 4px;
+        line-height: 1;
       }
       .brand b {
         display: block;
-        font-size: 18px;
-        font-weight: 750;
-        letter-spacing: -0.2px;
+        font-size: 15.5px;
+        font-weight: 700;
+        line-height: 19px;
       }
       .brand small,
       .ellipsis {
@@ -232,7 +259,9 @@
       }
       .brand small {
         color: var(--muted);
-        font-size: 12.5px;
+        font-size: 11.5px;
+        font-weight: 450;
+        line-height: 15px;
       }
       .tabs,
       .seg {
@@ -240,27 +269,26 @@
         display: grid;
         grid-auto-flow: column;
         grid-auto-columns: 1fr;
-        border-radius: 15px;
-        padding: 4px;
+        border-radius: 11px;
+        padding: 3px;
       }
       .tabs {
         flex: none;
-        margin: 14px 0;
-        height: 48px;
-        background: var(--surface);
+        margin: 15px 0 10px;
+        height: 36px;
+        border-radius: 12px;
+        background: color-mix(in srgb, var(--bg) 45%, var(--raised));
       }
       .tabs > i,
       .seg > i {
         position: absolute;
-        top: 4px;
-        bottom: 4px;
-        inset-inline-start: 4px;
-        width: calc((100% - 8px) / var(--n));
-        border-radius: 11px;
-        background: var(--raised);
-        box-shadow:
-          0 4px 14px -6px var(--shadow),
-          inset 0 1px 0 var(--sheen);
+        top: 3px;
+        bottom: 3px;
+        inset-inline-start: 3px;
+        width: calc((100% - 6px) / var(--n));
+        border-radius: 8.5px;
+        background: color-mix(in srgb, var(--raised) 94%, var(--text));
+        box-shadow: 0 1px 6px -1px var(--shadow);
         transform: translateX(calc(var(--i) * 100% * var(--dir)));
         transition: transform 0.5s var(--spring);
       }
@@ -273,12 +301,16 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        gap: 9px;
-        border-radius: 11px;
+        gap: 6px;
+        border-radius: 8.5px;
         transition: color 0.25s;
       }
+      .tabs > i,
       .tabs button {
-        font-size: 15px;
+        border-radius: 9px;
+      }
+      .tabs button {
+        font-size: 13px;
       }
       .tabs button.on,
       .seg button.on {
@@ -289,16 +321,15 @@
         color: var(--text);
       }
       .pdot {
-        width: 9px;
-        height: 9px;
+        width: 8px;
+        height: 8px;
         border-radius: 50%;
         background: var(--c);
-        opacity: 0.55;
-        transition: opacity 0.25s, box-shadow 0.25s;
+        opacity: 0.45;
+        transition: opacity 0.25s;
       }
       .on > .pdot {
         opacity: 1;
-        box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 22%, transparent);
       }
       .pages {
         position: relative;
@@ -318,19 +349,21 @@
         display: flex;
         align-items: center;
         gap: 8px;
-        min-height: 44px;
-        margin-bottom: 10px;
+        height: 32px;
+        margin-bottom: 12px;
         flex: none;
       }
       .page-head h1 {
         flex: 1;
+        align-self: flex-start;
         margin: 0;
-        font-size: 24px;
-        font-weight: 750;
-        letter-spacing: -0.4px;
+        font: 700 20px/30px var(--font-display);
+      }
+      .back + h1 {
+        font-size: 19px;
       }
       .back {
-        margin-inline-start: -8px;
+        margin-inline-start: -6px;
       }
       .scroll {
         flex: 1;
@@ -338,16 +371,18 @@
         overflow-x: hidden;
         overflow-y: auto;
         margin: 0 -10px;
-        padding: 2px 10px 18px;
+        padding: 4px 10px 18px;
         overscroll-behavior: contain;
         -webkit-mask-image: linear-gradient(transparent, #000 8px, #000 calc(100% - 22px), transparent);
         mask-image: linear-gradient(transparent, #000 8px, #000 calc(100% - 22px), transparent);
         scrollbar-width: thin;
         scrollbar-color: var(--raised) transparent;
       }
-      .scroll::-webkit-scrollbar {
+      .scroll::-webkit-scrollbar,
+      .dialog::-webkit-scrollbar {
         width: 6px;
       }
+      .dialog::-webkit-scrollbar-thumb,
       .scroll::-webkit-scrollbar-thumb {
         background: var(--raised);
         border-radius: 6px;
@@ -355,36 +390,43 @@
       .foot {
         flex: none;
         margin-top: 10px;
-        height: 44px;
-        border-radius: 14px;
-        background: var(--surface);
+        height: 32px;
+        border-radius: 11px;
+        background: color-mix(in srgb, var(--surface) 65%, transparent);
         display: flex;
         align-items: center;
-        gap: 11px;
-        padding: 0 14px;
-        font-size: 13.5px;
-        font-weight: 600;
+        gap: 10px;
+        padding: 0 10px 0 10.5px;
+        font-size: 12px;
+        font-weight: 500;
+        color: color-mix(in srgb, var(--text) 65%, var(--muted));
       }
       .foot .ellipsis {
         flex: 1;
         min-width: 0;
       }
       .foot small {
-        color: var(--muted);
-        font-weight: 600;
+        color: color-mix(in srgb, var(--muted) 80%, transparent);
+        font-size: 11px;
+        font-weight: 500;
         flex: none;
       }
       .sdot {
-        width: 9px;
-        height: 9px;
+        width: 7px;
+        height: 7px;
         flex: none;
         border-radius: 50%;
         background: var(--accent);
-        box-shadow: 0 0 0 4px var(--accent-soft);
+        box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 18%, transparent);
       }
-      .sdot.warn {
+      .sdot.live {
+        background: var(--good);
+        box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--good) 18%, transparent);
+      }
+      .sdot.warn,
+      .sdot.busy {
         background: var(--warn);
-        box-shadow: 0 0 0 4px var(--warn-soft);
+        box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--warn) 18%, transparent);
       }
       .sdot.live,
       .sdot.busy {
@@ -403,10 +445,10 @@
       .card {
         position: relative;
         background: var(--surface);
-        border-radius: 20px;
-        padding: 15px 17px 13px;
+        border-radius: 18px;
+        padding: 15px 14px 12px;
         margin-bottom: 10px;
-        box-shadow: inset 0 0 0 1.5px var(--card-edge, transparent);
+        box-shadow: inset 0 0 0 var(--card-width, 1px) var(--card-edge, color-mix(in srgb, var(--line) 45%, transparent));
         transition:
           transform 0.4s var(--spring),
           box-shadow 0.25s,
@@ -416,85 +458,103 @@
         cursor: pointer;
       }
       .card[data-switch]:hover {
-        transform: translateY(-2px);
-        --card-edge: var(--line);
+        transform: translateY(-1.5px);
+        background: color-mix(in srgb, var(--surface) 45%, var(--raised));
       }
       .card[data-switch]:active {
         transform: scale(0.985);
       }
       .card.active {
-        --card-edge: var(--accent-line);
-      }
-      .card.active:hover {
-        --card-edge: var(--accent);
+        --card-width: 1.5px;
+        --card-edge: color-mix(in srgb, var(--accent) 55%, transparent);
       }
       .card-top {
         display: flex;
-        align-items: center;
-        gap: 13px;
+        align-items: flex-start;
+        gap: 12px;
+        height: 42px;
+      }
+      .card-top .avatar {
+        margin: 1px 0 0;
+        margin-inline-start: 2px;
       }
       .avatar {
         position: relative;
-        width: 46px;
-        height: 46px;
+        width: 40px;
+        height: 40px;
         flex: none;
         border-radius: 50%;
         display: grid;
         place-items: center;
         color: #fff;
-        font-weight: 750;
-        font-size: 17px;
-        text-shadow: 0 1px 2px #0003;
+        font-weight: 700;
+        font-size: 13.5px;
       }
       .avatar i {
         position: absolute;
-        inset-inline-end: -1px;
-        bottom: -1px;
-        width: 14px;
-        height: 14px;
+        inset-inline-end: 0.5px;
+        bottom: 0.5px;
+        width: 9px;
+        height: 9px;
         border-radius: 50%;
         background: var(--good);
-        box-shadow: 0 0 0 3px var(--surface);
+        box-shadow: 0 0 0 2.5px var(--surface);
       }
       .who {
         flex: 1;
         min-width: 0;
       }
       .who b {
-        font-size: 16.5px;
-        font-weight: 700;
+        font-size: 15px;
+        font-weight: 650;
+        line-height: 21px;
       }
       .who small {
         color: var(--muted);
-        font-size: 13px;
+        font-size: 12px;
+        font-weight: 450;
+        line-height: 17px;
         margin-top: 1px;
       }
       .who small.good {
-        color: var(--good);
+        color: color-mix(in srgb, var(--good) 75%, var(--muted));
       }
       .who small.bad {
         color: var(--warn);
       }
       .mini {
-        height: 34px;
+        height: 32px;
         min-width: 34px;
         padding: 0 11px;
-        border-radius: 11px;
+        border-radius: 13px;
         font-weight: 650;
-        font-size: 14px;
+        font-size: 13.5px;
         display: grid;
         place-items: center;
-        color: var(--text);
+        flex: none;
+        color: color-mix(in srgb, var(--text) 65%, var(--muted));
         transition:
           background 0.2s,
           transform 0.35s var(--spring);
+      }
+      .card-top .mini {
+        min-width: 64px;
+        margin-top: 1px;
+      }
+      .card-top .mini.muted {
+        min-width: 34px;
+        width: 34px;
+        height: 34px;
+        margin: 0;
+        margin-inline-start: -6px;
       }
       .mini.muted {
         color: var(--muted);
         padding: 0;
       }
       .mini:hover {
-        background: var(--raised);
+        background: color-mix(in srgb, var(--raised) 91%, var(--text));
+        color: var(--text);
       }
       .mini:active {
         transform: scale(0.9);
@@ -502,27 +562,30 @@
       .quotas {
         display: grid;
         grid-template-columns: 1fr 1fr;
-        gap: 24px;
-        margin-top: 13px;
+        gap: 18px;
+        margin-top: 9px;
       }
       .q-row {
         display: flex;
         justify-content: space-between;
         gap: 8px;
-        font-size: 13.5px;
+        font-size: 11.5px;
+        font-weight: 600;
+        line-height: 18px;
         color: var(--muted);
       }
       .q-row b {
         color: var(--text);
+        font-size: 13px;
         font-weight: 700;
         font-variant-numeric: tabular-nums;
       }
       .bar {
         position: relative;
         height: 6px;
-        border-radius: 6px;
-        background: var(--raised);
-        margin: 7px 0 6px;
+        border-radius: 3px;
+        background: color-mix(in srgb, var(--raised) 50%, var(--line));
+        margin: 5px 0 4px;
         overflow: hidden;
       }
       .fill {
@@ -540,8 +603,17 @@
         }
       }
       .reset {
-        font-size: 12.5px;
+        font-size: 11px;
+        line-height: 16px;
         color: var(--muted);
+      }
+      .card .btn.wide {
+        height: 32px;
+        margin: 5px 0 0;
+      }
+      .page-head .btn {
+        height: 32px;
+        min-width: 96px;
       }
       .err {
         margin-top: 10px;
@@ -575,34 +647,35 @@
 
       /* Settings */
       .sec {
-        font-size: 12.5px;
+        font-size: 11.5px;
         font-weight: 750;
-        letter-spacing: 0.07em;
-        color: var(--accent);
-        margin: 20px 2px 10px;
-      }
-      html[dir="rtl"] .sec {
-        letter-spacing: 0;
-        font-size: 13.5px;
+        line-height: 18px;
+        color: color-mix(in srgb, var(--accent) 65%, var(--muted));
+        margin: 16px 2px 8px;
       }
       .sec:first-child {
-        margin-top: 4px;
+        margin-top: 0;
+      }
+      .row + .sec {
+        margin-top: 18px;
       }
       .themes {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
-        gap: 9px;
+        gap: 10px;
       }
       .tile {
         background: var(--surface);
-        border-radius: 16px;
-        padding: 8px 8px 9px;
+        border-radius: 14px;
+        height: 74px;
+        padding: 8px 6px 0;
         display: flex;
         flex-direction: column;
-        gap: 7px;
-        font-size: 13.5px;
+        gap: 6px;
+        font-size: 11.5px;
         font-weight: 600;
-        box-shadow: inset 0 0 0 2px transparent;
+        color: color-mix(in srgb, var(--text) 70%, var(--muted));
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 50%, transparent);
         transition:
           transform 0.4s var(--spring),
           box-shadow 0.25s;
@@ -614,21 +687,24 @@
         transform: scale(0.95);
       }
       .tile.on {
+        color: var(--text);
         box-shadow: inset 0 0 0 2px var(--accent);
       }
       .sw {
-        height: 40px;
-        border-radius: 10px;
+        height: 36px;
+        margin: 0 2px;
+        border-radius: 8px;
         display: flex;
         align-items: center;
-        gap: 8px;
-        padding: 0 10px;
-        background: var(--tb);
-        box-shadow: inset 0 0 0 1px var(--tl);
+        gap: 6px;
+        padding: 0 9px 0 4px;
+        border: 5px solid transparent;
+        background: var(--ts) padding-box, var(--tb) border-box;
+        background-clip: padding-box, border-box;
       }
       .sw i {
-        width: 18px;
-        height: 18px;
+        width: 16px;
+        height: 16px;
         flex: none;
         border-radius: 50%;
         background: linear-gradient(135deg, var(--ta), var(--ta2));
@@ -637,29 +713,33 @@
         flex: 1;
         display: flex;
         flex-direction: column;
-        gap: 4px;
+        gap: 3px;
       }
       .sw span::before,
       .sw span::after {
         content: "";
-        height: 3px;
-        border-radius: 3px;
+        height: 4px;
+        border-radius: 2px;
         background: var(--tt);
-        opacity: 0.85;
+        opacity: 0.8;
       }
       .sw span::after {
-        width: 62%;
-        opacity: 0.4;
+        width: 60%;
+        height: 3px;
+        background: var(--tm);
       }
       .row {
         display: flex;
         align-items: center;
         gap: 14px;
         background: var(--surface);
-        border-radius: 16px;
-        padding: 12px 16px;
+        border-radius: 14px;
+        padding: 10px 14px;
         margin-bottom: 8px;
-        min-height: 56px;
+        min-height: 48px;
+      }
+      .row:has(small) {
+        min-height: 60px;
       }
       .row.col {
         flex-direction: column;
@@ -672,14 +752,16 @@
       }
       .lbl b {
         display: block;
-        font-weight: 600;
-        font-size: 15px;
+        font-weight: 550;
+        font-size: 13.5px;
+        line-height: 20px;
       }
       .lbl small {
         display: block;
         color: var(--muted);
-        font-size: 12.5px;
-        margin-top: 2px;
+        font-size: 11.5px;
+        line-height: 17px;
+        margin-top: 1px;
       }
       .lbl output {
         float: inline-end;
@@ -689,11 +771,11 @@
       }
       .tog {
         position: relative;
-        width: 48px;
-        height: 28px;
+        width: 42px;
+        height: 24px;
         flex: none;
-        border-radius: 14px;
-        background: var(--raised);
+        border-radius: 12px;
+        background: color-mix(in srgb, var(--raised) 40%, var(--line));
         transition: background 0.3s;
       }
       .tog::after {
@@ -701,31 +783,66 @@
         position: absolute;
         top: 3px;
         inset-inline-start: 3px;
-        width: 22px;
-        height: 22px;
+        width: 18px;
+        height: 18px;
         border-radius: 50%;
         background: #fff;
-        box-shadow: 0 2px 6px #0004;
+        box-shadow: 0 0.6px 1px #0003;
         transition: transform 0.5s var(--spring), width 0.25s;
       }
       .tog:active::after {
-        width: 27px;
+        width: 22px;
       }
       .tog.on {
-        background: linear-gradient(135deg, var(--accent), var(--accent2));
+        background: linear-gradient(90deg, var(--accent), var(--accent2));
       }
       .tog.on::after {
-        transform: translateX(calc(20px * var(--dir)));
+        transform: translateX(calc(18px * var(--dir)));
       }
       .tog.on:active::after {
-        transform: translateX(calc(15px * var(--dir)));
+        transform: translateX(calc(14px * var(--dir)));
       }
       .seg {
-        height: 40px;
-        background: var(--bg);
+        height: 38px;
+        background: color-mix(in srgb, var(--bg) 50%, var(--raised));
       }
       .seg button {
-        font-size: 13.5px;
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+      .pair {
+        display: grid;
+        grid-template-columns: 132px 1fr;
+        align-items: center;
+        margin-bottom: 10px;
+      }
+      .pair > b,
+      .slide > b {
+        font-size: 13px;
+        font-weight: 550;
+      }
+      .pair .seg {
+        height: 36px;
+      }
+      .slide {
+        display: grid;
+        grid-template-columns: 138px 1fr 54px;
+        align-items: center;
+        height: 36px;
+        margin-bottom: 6px;
+      }
+      .row + .slide {
+        margin-top: 2px;
+      }
+      .slide + .row {
+        margin-top: 10px;
+      }
+      .slide output {
+        text-align: end;
+        color: var(--accent);
+        font-size: 12.5px;
+        font-weight: 650;
+        font-variant-numeric: tabular-nums;
       }
       input[type="range"] {
         -webkit-appearance: none;
@@ -743,8 +860,10 @@
       }
       input[type="range"]::-webkit-slider-runnable-track {
         height: 6px;
-        border-radius: 6px;
-        background: linear-gradient(to var(--fillto), var(--accent) var(--p), var(--raised) var(--p));
+        border-radius: 3px;
+        background:
+          linear-gradient(to right, var(--accent), var(--accent2)) 0 0 / var(--p) 100% no-repeat,
+          color-mix(in srgb, var(--raised) 40%, var(--line));
       }
       input[type="range"]::-moz-range-track {
         height: 6px;
@@ -758,34 +877,31 @@
       }
       input[type="range"]::-webkit-slider-thumb {
         -webkit-appearance: none;
-        width: 20px;
-        height: 20px;
-        margin-top: -7px;
+        width: 16px;
+        height: 16px;
+        margin-top: -5px;
         border-radius: 50%;
         background: #fff;
-        box-shadow:
-          0 2px 8px #0005,
-          0 0 0 5px var(--accent-soft);
+        box-shadow: 0 0.8px 1.5px #0005;
         transition: transform 0.35s var(--spring);
       }
       input[type="range"]::-moz-range-thumb {
-        width: 20px;
-        height: 20px;
+        width: 16px;
+        height: 16px;
         border: 0;
         border-radius: 50%;
         background: #fff;
-        box-shadow:
-          0 2px 8px #0005,
-          0 0 0 5px var(--accent-soft);
+        box-shadow: 0 0.8px 1.5px #0005;
       }
+      input[type="range"]:hover::-webkit-slider-thumb,
       input[type="range"]:active::-webkit-slider-thumb {
-        transform: scale(1.18);
+        transform: scale(1.19);
       }
       .hint {
-        font-size: 12.5px;
+        font-size: 11.5px;
         color: var(--muted);
-        line-height: 1.55;
-        margin: 2px 4px 10px;
+        line-height: 1.4;
+        margin: 2px 2px 12px;
       }
       .about {
         text-align: center;
@@ -796,42 +912,49 @@
 
       .cat {
         width: 100%;
+        height: 50px;
         display: flex;
         align-items: center;
-        gap: 13px;
+        gap: 12px;
         text-align: start;
         background: var(--surface);
         border-radius: 16px;
-        padding: 10px 14px 10px 10px;
-        margin-bottom: 7px;
-        box-shadow: inset 0 0 0 1px var(--edge);
+        padding: 0 12px 0 14px;
+        margin-bottom: 5px;
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 45%, transparent);
         transition:
           transform 0.4s var(--spring),
           background 0.2s;
       }
       html[dir="rtl"] .cat {
-        padding: 10px 10px 10px 14px;
+        padding: 0 14px 0 12px;
+      }
+      .cat.member {
+        background: color-mix(in srgb, var(--surface) 91%, var(--accent));
       }
       .cat:hover {
-        background: color-mix(in srgb, var(--surface) 55%, var(--raised));
-        transform: translateY(-1px);
+        background: color-mix(in srgb, var(--surface) 45%, var(--raised));
+        box-shadow: none;
       }
       .cat:active {
         transform: scale(0.985);
       }
       .cat-icon {
-        width: 38px;
-        height: 38px;
+        width: 34px;
+        height: 34px;
         flex: none;
         border-radius: 50%;
         display: grid;
         place-items: center;
-        background: var(--accent-soft);
+        background: color-mix(in srgb, var(--accent) 13%, transparent);
         color: var(--accent);
       }
+      .cat:hover .cat-icon {
+        background: color-mix(in srgb, var(--accent) 18%, transparent);
+      }
       .cat-icon svg {
-        width: 20px;
-        height: 20px;
+        width: 18px;
+        height: 18px;
       }
       .cat-go {
         color: var(--muted);
@@ -842,7 +965,13 @@
         transform: translateX(calc(3px * var(--dir)));
       }
       .cat .lbl b {
-        font-size: 14.5px;
+        font-size: 14px;
+        font-weight: 650;
+      }
+      .cat .lbl small {
+        font-weight: 450;
+        line-height: 18px;
+        margin-top: 0;
       }
 
       /* Detail, confirmation and status pages */
@@ -872,42 +1001,51 @@
       }
       .actions {
         display: flex;
-        gap: 10px;
+        gap: 12px;
         margin-top: auto;
-        padding-top: 12px;
+        padding: 12px 0 2px;
         flex: none;
       }
       .actions .btn {
         flex: 1;
+        height: 46px;
+      }
+      .actions .btn:first-child:not(:only-child) {
+        flex: 0 0 128px;
       }
       .dialog {
         flex: 1;
         display: flex;
         flex-direction: column;
-        align-items: center;
-        text-align: center;
-        padding: 22px 6px 0;
+        align-items: stretch;
+        text-align: start;
+        padding: 6px 0 0;
         min-height: 0;
         overflow-y: auto;
       }
       .badge {
-        width: 68px;
-        height: 68px;
-        border-radius: 22px;
+        --tone: var(--accent);
+        width: 52px;
+        height: 52px;
+        flex: none;
+        border-radius: 50%;
         display: grid;
         place-items: center;
-        margin-bottom: 18px;
-        background: var(--accent-soft);
-        color: var(--accent);
+        margin-bottom: 14px;
+        background: color-mix(in srgb, var(--tone) 15%, transparent);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 25%, transparent);
+        color: var(--tone);
         animation: pop 0.6s var(--spring);
       }
+      .badge svg {
+        width: 24px;
+        height: 24px;
+      }
       .badge.warn {
-        background: var(--warn-soft);
-        color: var(--warn);
+        --tone: var(--warn);
       }
       .badge.danger {
-        background: var(--danger-soft);
-        color: var(--danger);
+        --tone: var(--danger);
       }
       @keyframes pop {
         from {
@@ -916,23 +1054,66 @@
         }
       }
       .dialog h2 {
-        margin: 0 0 6px;
-        font-size: 22px;
-        font-weight: 750;
-        letter-spacing: -0.3px;
+        margin: 0 0 8px;
+        font: 700 21px/30px var(--font-display);
       }
       .dialog .name {
         color: var(--accent);
-        font-weight: 700;
-        font-size: 15.5px;
-        margin: 0 0 12px;
+        font-weight: 650;
+        font-size: 14.5px;
+        margin: 0 0 8px;
+      }
+      .dialog .name:empty {
+        display: none;
       }
       .dialog p.copy {
         color: var(--muted);
-        line-height: 1.6;
-        font-size: 14px;
+        line-height: 1.34;
+        font-size: 13.5px;
         margin: 0;
         overflow-wrap: anywhere;
+      }
+      .acct {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        height: 60px;
+        flex: none;
+        margin-top: 18px;
+        padding: 0 12px;
+        border-radius: 16px;
+        background: var(--surface);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 60%, transparent);
+      }
+      .acct .avatar {
+        width: 36px;
+        height: 36px;
+        font-size: 12.5px;
+      }
+      .acct .avatar i {
+        display: none;
+      }
+      .acct .who b {
+        font-size: 14.5px;
+        line-height: 20px;
+      }
+      .acct .who small {
+        margin-top: 1px;
+      }
+      .chip {
+        flex: none;
+        height: 20px;
+        padding: 0 8px;
+        border-radius: 10px;
+        font-size: 11px;
+        font-weight: 650;
+        line-height: 20px;
+        color: var(--good);
+        background: color-mix(in srgb, var(--good) 15%, transparent);
+      }
+      .dialog .row,
+      .dialog .handoff-box {
+        margin: 12px 0 0;
       }
       .countdown {
         position: relative;
@@ -963,18 +1144,15 @@
         place-items: center;
       }
       .island.pill {
-        width: 228px;
-        height: 58px;
+        width: 240px;
+        height: 64px;
       }
       .orb,
       .pill-body {
         position: relative;
         cursor: pointer;
-        background:
-          radial-gradient(circle at 32% 24%, var(--raised), var(--bg) 72%);
-        box-shadow:
-          inset 0 0 0 1px var(--edge),
-          inset 0 1px 0 var(--sheen);
+        background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 65%, var(--raised)), var(--bg));
+        box-shadow: inset 0 0 0 1px var(--edge);
         transition: transform 0.45s var(--spring);
       }
       .orb {
@@ -1055,52 +1233,72 @@
         color: var(--text);
       }
       .pill-body {
-        width: 222px;
-        height: 54px;
-        border-radius: 27px;
+        width: 236px;
+        height: 60px;
+        border-radius: 30px;
         display: flex;
         align-items: center;
-        gap: 11px;
-        padding-inline: 5px 18px;
+        gap: 13px;
+        padding-inline: 9px 15px;
       }
       .pill-ring {
         position: relative;
-        width: 44px;
-        height: 44px;
+        width: 46px;
+        height: 46px;
         flex: none;
-        border-radius: 50%;
         display: grid;
         place-items: center;
-        background: var(--bg);
+      }
+      .pill-ring .rings .track {
+        stroke: color-mix(in srgb, var(--text) 8%, transparent);
+      }
+      .pill-ring .center .v {
+        font-size: 12px;
+        font-weight: 750;
+        letter-spacing: 0;
+      }
+      .pill-ring sup {
+        display: none;
       }
       .pill-text {
         flex: 1;
         min-width: 0;
-        line-height: 1.25;
       }
       .pill-text b {
-        font-size: 14.5px;
-        font-weight: 700;
+        font-size: 14px;
+        font-weight: 650;
+        line-height: 20px;
       }
       .pill-text small {
-        font-size: 12px;
+        font-size: 11.5px;
+        font-weight: 500;
+        line-height: 17px;
         color: var(--muted);
         font-variant-numeric: tabular-nums;
+      }
+      .pill-go {
+        flex: none;
+        color: var(--muted);
+        transition: color 0.2s;
+      }
+      .pill-body:hover .pill-go {
+        color: var(--text);
       }
 
       /* Hover card */
       .bubble {
-        width: 312px;
-        height: 246px;
-        border-radius: 22px;
-        padding: 17px 19px 0;
+        width: 300px;
+        height: 222px;
+        margin: 12px 6px;
+        border-radius: 20px;
+        padding: 16px 16px 0;
         cursor: pointer;
         display: flex;
         flex-direction: column;
-        background:
-          radial-gradient(120% 70% at 100% 0%, var(--accent-glow), transparent 60%),
-          var(--bg);
-        box-shadow: inset 0 0 0 1px var(--edge);
+        background: color-mix(in srgb, var(--bg) 65%, var(--surface));
+        box-shadow:
+          inset 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent),
+          0 6px 16px -6px var(--shadow);
         animation: bubbleIn 0.5s var(--spring);
         transform-origin: var(--origin, left center);
       }
@@ -1110,55 +1308,86 @@
           transform: scale(0.92) translateX(calc(-10px * var(--side, 1)));
         }
       }
+      .opaque .bubble {
+        width: 312px;
+        height: 246px;
+        margin: 0;
+        border-radius: 0;
+        box-shadow: none;
+        padding: 28px 22px 0;
+      }
       .b-top {
         display: flex;
-        align-items: center;
-        gap: 12px;
+        align-items: flex-start;
+        gap: 10px;
+        height: 40px;
+        flex: none;
       }
       .b-top .who b {
-        font-size: 17px;
+        font-size: 15.5px;
+        font-weight: 700;
+      }
+      .b-top .who small {
+        line-height: 16px;
       }
       .big {
         text-align: end;
-        line-height: 1;
+        margin-top: -4px;
       }
       .big b {
         display: block;
-        font-size: 27px;
-        font-weight: 800;
-        letter-spacing: -0.8px;
+        font-size: 23px;
+        font-weight: 750;
+        line-height: 28px;
         font-variant-numeric: tabular-nums;
-        background: linear-gradient(135deg, var(--u1), var(--u2));
-        -webkit-background-clip: text;
-        background-clip: text;
-        color: transparent;
+        color: color-mix(in srgb, var(--u1) 75%, var(--text));
       }
       .big em {
+        display: block;
         font-style: normal;
-        font-size: 11px;
-        font-weight: 800;
+        font-size: 10px;
+        font-weight: 700;
+        line-height: 14px;
         color: var(--muted);
-        letter-spacing: 0.05em;
       }
       .rule {
         height: 1px;
-        background: var(--line);
-        margin: 12px 0 10px;
+        background: color-mix(in srgb, var(--line) 70%, transparent);
+        margin: 14px 0 9px;
         flex: none;
       }
+      .rule + .b-foot {
+        margin-top: 4px;
+      }
+      .b-q + .rule {
+        margin: 7px 0 0;
+        background: color-mix(in srgb, var(--line) 50%, transparent);
+      }
       .b-q + .b-q {
-        margin-top: 8px;
+        margin-top: 4px;
+      }
+      .b-q .q-row {
+        font-size: 12.5px;
+      }
+      .b-q .q-row b {
+        font-size: 14px;
       }
       .b-q .bar {
-        margin: 6px 0 4px;
+        height: 7px;
+        border-radius: 3.5px;
       }
       .b-foot {
         display: flex;
         justify-content: space-between;
         gap: 10px;
-        font-size: 12.5px;
+        font-size: 10.5px;
+        font-weight: 500;
+        line-height: 18px;
+        color: color-mix(in srgb, var(--muted) 85%, transparent);
+      }
+      .b-foot span + span {
         font-weight: 600;
-        color: var(--muted);
+        color: color-mix(in srgb, var(--muted) 70%, transparent);
       }
 
       .reduce *,
@@ -1538,6 +1767,7 @@
       const param = new URLSearchParams(location.search).get("role");
       const role = window.ISLAND_ROLE || param || (native ? "menu" : "demo");
       const demo = role === "demo";
+      if (window.ISLAND_OPAQUE) document.documentElement.classList.add("opaque");
       const root = document.getElementById("root");
       const reduceQuery = matchMedia("(prefers-reduced-motion: reduce)");
       const darkQuery = matchMedia("(prefers-color-scheme: dark)");
@@ -1871,6 +2101,8 @@
         palette: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 0 18c1.2 0 1.8-.9 1.4-2-.5-1.3.4-2.5 1.8-2.5H18a3 3 0 0 0 3-3C21 7.6 17 3 12 3z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>`,
         bell: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg>`,
         ring: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9" opacity=".35"/><path d="M12 3a9 9 0 0 1 8.5 12"/><circle cx="12" cy="12" r="4.5" opacity=".35"/><path d="M12 7.5a4.5 4.5 0 0 1 4.5 4.5"/></svg>`,
+        copy: `<svg width="16" height="16" viewBox="-8 -8 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="-6" y="-3.5" width="9.5" height="11" rx="2.2"/><path d="M-2.5-4v-3.5h9v11H4"/></svg>`,
+        folder: `<svg width="16" height="16" viewBox="-8 -8 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M-7-5h4.5l1.7 2H7v8.5H-7z"/></svg>`,
         switcher: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/></svg>`,
       };
 
@@ -1901,7 +2133,7 @@
           return `<div class="island"><div class="orb" role="button" tabindex="0" data-open aria-label="${esc(title)}">${rings(id, 68, 30.5, 23.5, 4.5, 4, w, s)}${centerHTML(id + "n")}</div></div>`;
         const L = labels(), a = active();
         const detail = [s != null ? `${L.ss} ${pctText(Math.round(s))}` : "", w != null ? `${L.ws} ${pctText(Math.round(w))}` : ""].filter(Boolean).join(" · ");
-        return `<div class="island pill"><div class="pill-body" role="button" tabindex="0" data-open aria-label="${esc(title)}"><span class="pill-ring">${rings(id, 44, 19.5, 14, 3.5, 3, w, s)}${centerHTML(id + "n", true)}</span><span class="pill-text"><b class="ellipsis">${esc(a?.name || "Muisland")}</b><small class="ellipsis">${esc(detail || tr("Click to open"))}</small></span></div></div>`;
+        return `<div class="island pill"><div class="pill-body" role="button" tabindex="0" data-open aria-label="${esc(title)}"><span class="pill-ring">${rings(id, 46, 21, 0, 4, 0, metric(u).used, null)}${centerHTML(id + "n", true)}</span><span class="pill-text"><b class="ellipsis">${esc(a?.name || "Muisland")}</b><small class="ellipsis">${esc(detail || tr("Click to open"))}</small></span><span class="pill-go"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span></div></div>`;
       }
       function quotaHTML(label, w, k, cls = "") {
         const used = w ? Math.round(w.used) : null;
@@ -1920,7 +2152,7 @@
         const provider = data.provider === "codex" ? "Codex" : "Claude";
         const sub = [provider, u?.plan].filter(Boolean).join(" · ");
         const big = m.used == null ? "—" : `<span data-num="${Math.round(m.used)}" data-k="${id}">${num(Math.round(m.used))}</span>${arabic() ? "٪" : "%"}`;
-        return `<div class="bubble" role="button" tabindex="0" data-open style="--u1:${u1};--u2:${u2}"><div class="b-top">${avatarHTML(a || { name: "M" })}<div class="who"><b class="ellipsis">${esc(a?.name || tr("No linked account"))}</b><small class="ellipsis">${esc(sub)}</small></div><div class="big"><b>${big}</b><em>${esc(m.label)}</em></div></div><div class="rule"></div>${quotaHTML(L.s, u?.session, id + "s", "b-q")}${quotaHTML(L.w, u?.weekly, id + "w", "b-q")}<div class="rule"></div><div class="b-foot"><span>${tr("Click to open")}</span><span>${u?.updated ? esc(ago(u.updated)) : ""}</span></div></div>`;
+        return `<div class="bubble" role="button" tabindex="0" data-open style="--u1:${u1};--u2:${u2}"><div class="b-top">${avatarHTML({ ...(a || { name: "M" }), active: false })}<div class="who"><b class="ellipsis">${esc(a?.name || tr("No linked account"))}</b><small class="ellipsis">${esc(sub)}</small></div><div class="big"><b>${big}</b><em>${esc(m.label)}</em></div></div><div class="rule"></div>${quotaHTML(L.s, u?.session, id + "s", "b-q")}${quotaHTML(L.w, u?.weekly, id + "w", "b-q")}<div class="rule"></div><div class="b-foot"><span>${tr("Click to open")}</span><span>${S().hotkey && data.desktop?.hotkey_supported !== false ? "Ctrl+Alt+M" : ""}</span></div></div>`;
       }
 
       // Menu pages ---------------------------------------------------------
@@ -1933,7 +2165,7 @@
         ["Alerts & auto-switch", "bell"],
         ["General", "gearSmall"],
         ["Backup & recovery", "shield"],
-        ["MuIsland account", "lock"],
+        ["MuIsland account", "switcher"],
       ];
       function head(title, back, extra = "") {
         return `<div class="page-head">${back ? `<button class="icon-btn back" data-back aria-label="${esc(tr("Back"))}">${ICON.back}</button>` : ""}<h1>${esc(title)}</h1>${extra}</div>`;
@@ -1945,21 +2177,21 @@
         const folders = handoff.folders || [];
         const message = continuing ? "Open Cowork on the same folder, then paste this request." : "Copy this request and send it in every Cowork task you are moving. Each one saves HANDOFF.md in its folder.";
         const found = folders.length ? folders.map((folder,i)=>`<div class="handoff-project"><span class="ellipsis" title="${esc(folder)}">${esc(folder)}</span><button class="mini" data-handoff="handoff_open" data-index="${i}">${tr("Open")}</button></div>`).join("") : handoff.folder ? `<small class="ellipsis">${esc(handoff.folder)}</small>` : "";
-        return `<div class="handoff-box"><b>${tr(continuing ? "Continue your Cowork task" : "Moving a Cowork task?")}</b><p>${tr(message)}</p>${found}<div class="handoff-actions"><button class="btn" data-handoff="${continuing ? "handoff_continue" : "handoff_copy"}">${tr(continuing ? "Copy continue request" : handoff.copied ? "Copy again" : "Copy request")}</button><button class="mini" data-handoff="${continuing ? "handoff_dismiss" : "handoff_choose"}">${tr(continuing ? "Dismiss" : "Choose folder")}</button></div>${!continuing && handoff.copied ? `<small>${tr(folders.length ? "HANDOFF.md found. Switch when every task has saved it." : "Waiting for HANDOFF.md… Switch once Cowork has saved it.")}</small>` : ""}</div>`;
+        return `<div class="handoff-box"><b>${ICON.copy}${tr(continuing ? "Continue your Cowork task" : "Moving a Cowork task?")}</b><p>${tr(message)}</p>${found}<div class="handoff-actions"><button class="btn" data-handoff="${continuing ? "handoff_continue" : "handoff_copy"}">${ICON.copy}${tr(continuing ? "Copy continue request" : handoff.copied ? "Copy again" : "Copy request")}</button><button class="btn" data-handoff="${continuing ? "handoff_dismiss" : "handoff_choose"}">${continuing ? "" : ICON.folder}${tr(continuing ? "Dismiss" : "Choose folder")}</button></div>${!continuing && handoff.copied ? `<small>${tr(folders.length ? "HANDOFF.md found. Switch when every task has saved it." : "Waiting for HANDOFF.md… Switch once Cowork has saved it.")}</small>` : ""}</div>`;
       }
       function homePage() {
         const L = labels();
         let list = data.accounts
           .map((a) => {
             const [st, cls] = statusOf(a);
-            return `<article class="card ${a.active ? "active" : ""}" data-key="acct-${a.slot}" data-switch="${a.slot}" tabindex="0"><div class="card-top">${avatarHTML(a)}<div class="who"><b class="ellipsis">${esc(a.name)}</b><small class="ellipsis ${cls}">${esc(st)}</small></div><button class="mini" data-save="${a.slot}">${tr("Save")}</button><button class="mini muted" data-edit="${a.slot}" aria-label="${esc(tr("Account options"))}">${ICON.dots}</button></div><div class="quotas">${quotaHTML(L.s, a.usage?.session, "c" + a.slot + "s")}${quotaHTML(L.w, a.usage?.weekly, "c" + a.slot + "w")}</div>${a.error ? `<div class="err">${esc(a.error)}</div>` : ""}${!a.draft ? `<button class="btn wide" style="margin-top:12px" data-browser="${a.slot}" ${data.busy ? "disabled" : ""}>${tr("Open in browser")}</button>` : ""}</article>`;
+            return `<article class="card ${a.active ? "active" : ""}" data-key="acct-${a.slot}" data-switch="${a.slot}" tabindex="0"><div class="card-top">${avatarHTML(a)}<div class="who"><b class="ellipsis">${esc(a.name)}</b><small class="ellipsis ${cls}">${esc(st)}</small></div><button class="mini" data-save="${a.slot}">${tr("Save")}</button><button class="mini muted" data-edit="${a.slot}" aria-label="${esc(tr("Account options"))}">${ICON.dots}</button></div><div class="quotas">${quotaHTML(L.s, a.usage?.session, "c" + a.slot + "s")}${quotaHTML(L.w, a.usage?.weekly, "c" + a.slot + "w")}</div>${a.error ? `<div class="err">${esc(a.error)}</div>` : ""}${!a.draft ? `<button class="btn wide" data-browser="${a.slot}" ${data.busy ? "disabled" : ""}>${tr("Open in browser")}</button>` : ""}</article>`;
           })
           .join("");
         if (!data.accounts.length)
           list = `<div class="empty"><div class="orb-art">${emptyArt()}</div><h2>${tr("Your island starts here.")}</h2><p>${tr("Add an account, then save its sign-in.")}</p><button class="btn primary" data-add>${ICON.plus}${tr("Add account")}</button></div>`;
         const targetLabel = (S()[data.provider + "_switch_browser"] && switchTarget() !== "browser" ? {terminal: "Switching: Terminal and Browser", desktop: "Switching: Desktop and Browser", both: "Switching: Desktop, Terminal and Browser"} : {terminal: "Switching: Terminal only", desktop: "Switching: Desktop only", both: "Switching: Desktop and Terminal", browser: "Switching: Browser only"})[switchTarget()];
         const extra = data.accounts.length ? `<p class="hint">${tr(targetLabel)}</p>` : "";
-        return `${head(tr("Accounts"), false, `<button class="btn" data-add style="height:40px">${ICON.plus}${tr("Add")}</button>`)}<div class="scroll" data-key="scroll-home-${data.provider}">${handoffHTML(true)}<div class="stagger">${list}</div>${extra}</div>`;
+        return `${head(tr("Accounts"), false, `<button class="btn" data-add>${ICON.plus}${tr("Add")}</button>`)}<div class="scroll" data-key="scroll-home-${data.provider}">${handoffHTML(true)}<div class="stagger">${list}</div>${extra}</div>`;
       }
       function emptyArt() {
         const t = theme();
@@ -1972,13 +2204,15 @@
       }
       function slider(key, label, lo, hi, fallback, step = 0.05) {
         const v = S()[key] ?? fallback, p = ((v - lo) / (hi - lo)) * 100;
-        return `<div class="row col"><div class="lbl"><b>${esc(label)}<output>${pctText(Math.round(v * 100))}</output></b></div><input type="range" data-size="${key}" min="${lo}" max="${hi}" step="${step}" value="${v}" style="--p:${p}%" aria-label="${esc(label)}"></div>`;
+        return `<div class="slide"><b class="ellipsis">${esc(label)}</b><input type="range" data-size="${key}" min="${lo}" max="${hi}" step="${step}" value="${v}" style="--p:${p}%" aria-label="${esc(label)}"><output>${pctText(Math.round(v * 100))}</output></div>`;
       }
       function themeTile(i) {
         const isAuto = i === AUTO, t = isAuto ? THEMES[4] : THEMES[i], l = THEMES[8];
         const name = isAuto ? tr("Match system") : arabic() ? t.arabic : t.name;
-        const bg = isAuto ? `linear-gradient(90deg,${t.bg} 50%,${l.bg} 50%)` : t.bg;
-        return `<button class="tile ${data.theme === i ? "on" : ""}" data-set="theme" data-val="${i}" style="--tb:${bg};--tt:${isAuto ? "#9aa0b8" : t.text};--ta:${t.accent};--ta2:${t.accent2};--tl:${t.line}"><span class="sw"><i></i><span></span></span>${esc(name)}</button>`;
+        const half = (a, b) => `linear-gradient(90deg,${a} 50%,${b} 50%)`;
+        const bg = isAuto ? half(t.bg, l.bg) : `linear-gradient(${t.bg},${t.bg})`;
+        const panel = isAuto ? half(t.surface, l.surface) : `linear-gradient(${t.surface},${t.surface})`;
+        return `<button class="tile ${data.theme === i ? "on" : ""}" data-set="theme" data-val="${i}" style="--tb:${bg};--ts:${panel};--tm:${isAuto ? "#9aa0b8" : t.muted};--tt:${isAuto ? "#9aa0b8" : t.text};--ta:${t.accent};--ta2:${t.accent2};--tl:${t.line}"><span class="sw"><i></i><span></span></span>${esc(name)}</button>`;
       }
       function categorySummary(i) {
         const s = S(), L = labels(), pct = (v) => pctText(Math.round((v ?? 0.8) * 100));
@@ -1987,7 +2221,7 @@
         const off = tr("Off");
         if (i === 5) return data.member?.email || tr("Sign in or create an account");
         if (i === 0) return `${t} · ${lang}`;
-        if (i === 1) return [tr(s.circle ? "Circle" : "Pill"), s.circle_numbers ? { session: L.s, weekly: L.w, max: tr("Highest") }[s.circle_metric || "session"] : tr("Logo")].join(" · ");
+        if (i === 1) return [tr(s.circle ? "Circle" : "Pill"), s.circle_numbers ? { session: L.s, weekly: L.w, max: tr("Highest") }[s.circle_metric || "session"] : tr("Logo"), s.show_island === false ? tr("Hidden") : ""].filter(Boolean).join(" · ");
         if (i === 2) {
           const parts = s.usage_alerts ? [`${L.s} ${pct(s.session_threshold)}`, `${L.w} ${pct(s.weekly_threshold)}`] : [];
           if (s.auto_switch) parts.push(tr("Auto-switch on"));
@@ -2003,8 +2237,8 @@
         return tr(s.protect_local ? "Backup before switching: on" : "Backup before switching: off");
       }
       function settingsPage() {
-        const rows = CATEGORIES.map(([title, icon], i) => `<button class="cat" data-section="${i}"><span class="cat-icon">${ICON[icon]}</span><span class="lbl"><b class="ellipsis">${tr(title)}</b><small class="ellipsis">${esc(categorySummary(i))}</small></span><span class="cat-go">${ICON.chevron}</span></button>`).join("");
-        return head(tr("Settings"), true) + `<div class="scroll" data-key="scroll-settings"><div class="stagger">${rows}</div><button class="btn wide danger" data-op="quit" style="margin-top:6px">${ICON.power.replace('width="30" height="30"', 'width="18" height="18"')}${tr("Quit Muisland")}</button></div>`;
+        const rows = [5, 0, 1, 2, 3, 4].map((i) => [...CATEGORIES[i], i]).map(([title, icon, i]) => `<button class="cat ${i === 5 ? "member" : ""}" data-section="${i}"><span class="cat-icon">${ICON[icon]}</span><span class="lbl"><b class="ellipsis">${tr(title)}</b><small class="ellipsis">${esc(categorySummary(i))}</small></span><span class="cat-go">${ICON.chevron}</span></button>`).join("");
+        return head(tr("Settings"), true) + `<div class="scroll" data-key="scroll-settings"><div class="stagger">${rows}</div><button class="btn wide danger" data-op="quit" style="margin-top:4px">${ICON.power}${tr("Quit Muisland")}</button></div>`;
       }
       function sectionPage() {
         const s = S(), L = labels();
@@ -2028,12 +2262,13 @@
           }
         } else if (section === 0) {
           h += `<div class="sec">${tr("THEME")}</div><div class="themes">${[...THEMES.keys(), AUTO].map(themeTile).join("")}</div>`;
-          h += `<div class="sec">${tr("LANGUAGE")}</div><div class="row col">${seg("language", [["auto", tr("Automatic")], ["en", "English"], ["ar", "العربية"]], s.language || "auto")}</div>`;
+          h += `<div class="sec">${tr("LANGUAGE")}</div><div>${seg("language", [["auto", tr("Automatic")], ["en", "English"], ["ar", "العربية"]], s.language || "auto")}</div>`;
         } else if (section === 1) {
+          h += `<div class="row"><div class="lbl"><b>${tr("Show floating island")}</b><small>${tr("Reopen Muisland from its launcher or tray icon when the island is hidden.")}</small></div>${toggle("show_island")}</div>`;
           h += `<div class="sec">${tr("LOOK")}</div>`;
-          h += `<div class="row col"><div class="lbl"><b>${tr("Style")}</b></div>${seg("circle", [[true, tr("Circle")], [false, tr("Pill")]], !!s.circle)}</div>`;
-          h += `<div class="row col"><div class="lbl"><b>${tr("Inside the circle")}</b></div>${seg("circle_numbers", [[true, tr("Percentage")], [false, tr("Logo")]], !!s.circle_numbers)}</div>`;
-          h += `<div class="row col"><div class="lbl"><b>${tr("Show usage for")}</b></div>${seg("circle_metric", [["session", L.s], ["weekly", L.w], ["max", tr("Highest")]], s.circle_metric || "session")}</div>`;
+          h += `<div class="pair"><b>${tr("Style")}</b>${seg("circle", [[true, tr("Circle")], [false, tr("Pill")]], !!s.circle)}</div>`;
+          h += `<div class="pair"><b>${tr("Inside the circle")}</b>${seg("circle_numbers", [[true, tr("Percentage")], [false, tr("Logo")]], !!s.circle_numbers)}</div>`;
+          h += `<div class="pair"><b>${tr("Show usage for")}</b>${seg("circle_metric", [["session", L.s], ["weekly", L.w], ["max", tr("Highest")]], s.circle_metric || "session")}</div>`;
           h += `<div class="sec">${tr("SIZE")}</div>`;
           h += slider("float_scale", tr("Island size"), 0.6, 1.8, 1) + slider("bubble_scale", tr("Hover card size"), 0.85, 1.6, 1) + slider("menu_scale", tr("Panel size"), 0.75, 1.6, 1);
           if (native || demo) h += `<button class="btn wide" data-reset-position>${tr("Reset position")}</button><p class="hint">${tr("Puts the floating island back at the top of the screen.")}</p>`;
@@ -2047,7 +2282,6 @@
             h += `<div class="row"><div class="lbl"><b>${tr("Start with desktop")}</b><small>${esc(data.desktop?.backend || "Linux")}</small></div><button class="tog ${data.desktop?.autostart ? "on" : ""}" role="switch" aria-checked="${!!data.desktop?.autostart}" data-autostart></button></div>`;
 
           h += `<div class="row"><div class="lbl"><b>${tr("Show tray icon")}</b><small>${tr("Live usage ring in the notification area")}</small></div>${toggle("tray")}</div>`;
-          h += `<div class="row"><div class="lbl"><b>${tr("Show floating island")}</b><small>${tr("Reopen Muisland from its launcher or tray icon when the island is hidden.")}</small></div>${toggle("show_island")}</div>`;
           h += `<div class="row"><div class="lbl"><b>${tr("Keyboard shortcut")}</b><small>${tr(data.desktop?.hotkey_supported === false ? "Global shortcuts depend on your desktop. Bind muisland --show in your desktop settings." : "Ctrl + Alt + M opens Muisland")}</small></div>${toggle("hotkey")}</div>`;
           h += `<div class="row"><div class="lbl"><b>${tr("Remove animations")}</b><small>${tr("Changes appear instantly")}</small></div>${toggle("reduced_motion")}</div>`;
           h += `<div class="sec">${tr("ACCOUNT SWITCHING")}</div>`;
@@ -2115,7 +2349,13 @@
         if (act === "switch" && target !== "browser" && S()[data.provider + "_switch_browser"]) copy += " " + tr("The browser profile will open too.");
         const icon = { save: ICON.save, switch: ICON.swap, remove: ICON.trash, rollback: ICON.restore, recover: ICON.restore, quit: ICON.power }[act] || ICON.info;
         const tone = act === "remove" || act === "quit" ? "danger" : "";
-        return `<div class="dialog"><div class="badge ${tone}">${icon}</div><h2>${tr(title)}</h2>${a ? `<p class="name">${esc(a.name)}</p>` : `<p class="name"></p>`}<p class="copy">${esc(copy)}</p>${remember}${handoff}</div><div class="actions"><button class="btn" data-cancel>${tr("Cancel")}</button><button class="btn ${tone === "danger" ? "danger" : "primary"}" data-confirm ${data.busy ? "disabled" : ""}>${tr(act === "quit" ? "Quit" : act === "open_codex_desktop" ? "Close & separate" : "Confirm")}</button></div>`;
+        return `<div class="dialog"><div class="badge ${tone}">${icon}</div><h2>${tr(title)}</h2><p class="copy">${esc(copy)}</p>${accountSummary(a)}${remember}${handoff}</div><div class="actions"><button class="btn" data-cancel>${tr("Cancel")}</button><button class="btn ${tone === "danger" ? "danger" : "primary"}" data-confirm ${data.busy ? "disabled" : ""}>${tr(act === "quit" ? "Quit" : act === "open_codex_desktop" ? "Close & separate" : act === "switch" ? "Confirm switch" : "Confirm")}</button></div>`;
+      }
+      function accountSummary(a) {
+        if (!a) return "";
+        const L = labels(), pct = (w) => (w ? pctText(Math.round(w.used)) : "—");
+        const line = a.usage ? `${L.s} ${pct(a.usage.session)}  ·  ${L.w} ${pct(a.usage.weekly)}` : tr("Usage not available yet");
+        return `<div class="acct">${avatarHTML(a)}<div class="who"><b class="ellipsis">${esc(a.name)}</b><small class="ellipsis">${esc(line)}</small></div>${a.active ? `<span class="chip">${tr("Active")}</span>` : ""}</div>`;
       }
       function noticePage() {
         const err = data.error;
@@ -2151,7 +2391,7 @@
         const sub = `${data.provider === "codex" ? "Codex" : "Claude"} · ${n === 1 ? tr("1 account") : tr("{n} accounts", { n: num(n) })}`;
         const pi = data.provider === "codex" ? 1 : 0;
         const pageKey = `${view}-${view === "home" ? data.provider : view === "edit" ? editing : view === "confirm" ? pending?.action : view === "section" ? section : ""}`;
-        return `<section class="surface"><header class="header"><span class="logo">${ICON.logo(22)}</span><span class="brand"><b>Muisland</b><small>${esc(sub)}</small></span><button class="icon-btn ${view === "settings" || view === "section" ? "on" : ""}" data-prefs aria-label="${esc(tr("Settings"))}">${ICON.gear}</button><button class="icon-btn" data-minimize aria-label="${esc(tr("Minimize to tray"))}"><svg width="18" height="18" viewBox="0 0 24 24"><path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button><button class="icon-btn" data-op="quit" aria-label="${esc(tr("Quit Muisland"))}">${ICON.close}</button></header><nav class="tabs" style="--n:2;--i:${pi}"><i></i>${["claude", "codex"].map((p) => `<button class="${data.provider === p ? "on" : ""}" data-provider="${p}" style="--c:${PROVIDER_COLOR[p]}"><span class="pdot"></span>${p === "claude" ? "Claude" : "Codex"}</button>`).join("")}</nav><div class="pages"><div class="page ${data.busy ? "busy" : ""}" data-key="page-${pageKey}" data-depth="${DEPTH[view] ?? 0}" data-prov="${pi}">${pageHTML()}</div></div>${footHTML()}</section>`;
+        return `<section class="surface"><header class="header"><span class="logo">${ICON.logo(18)}</span><span class="brand"><b>Muisland</b><small>${esc(sub)}</small></span><button class="icon-btn ${view === "settings" || view === "section" ? "on" : ""}" data-prefs aria-label="${esc(tr("Settings"))}">${ICON.gear}</button><button class="icon-btn" data-minimize aria-label="${esc(tr("Minimize to tray"))}"><svg width="18" height="18" viewBox="0 0 24 24"><path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button><button class="icon-btn" data-op="quit" aria-label="${esc(tr("Quit Muisland"))}">${ICON.close}</button></header><nav class="tabs" style="--n:2;--i:${pi}"><i></i>${["claude", "codex"].map((p) => `<button class="${data.provider === p ? "on" : ""}" data-provider="${p}" style="--c:${PROVIDER_COLOR[p]}"><span class="pdot"></span>${p === "claude" ? "Claude" : "Codex"}</button>`).join("")}</nav><div class="pages"><div class="page ${data.busy ? "busy" : ""}" data-key="page-${pageKey}" data-depth="${DEPTH[view] ?? 0}" data-prov="${pi}">${pageHTML()}</div></div>${footHTML()}</section>`;
       }
 
       // ---------------------------------------------------------------- DOM morphing
@@ -2673,7 +2913,7 @@
         return `${sl("demo_session", `${a?.name || ""} · ${L.s}`, Math.round(u?.session?.used ?? 0))}${sl("demo_weekly", L.w, Math.round(u?.weekly?.used ?? 0))}<button class="btn" data-demo-reset>${tr("Reset demo")}</button><div class="swatches"><span>${tr("Theme")}</span>${[...THEMES.keys(), AUTO].map(sw).join("")}</div>`;
       }
       function islandSize() {
-        return S().circle ? [76, 76] : [228, 58];
+        return S().circle ? [76, 76] : [240, 64];
       }
       function placeDemo() {
         const fs = S().float_scale, bs = S().bubble_scale, ms = S().menu_scale;

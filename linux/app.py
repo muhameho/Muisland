@@ -370,7 +370,9 @@ class Shell:
         manager.register_script_message_handler("muisland")
         manager.add_script(
             WebKit2.UserScript.new(
-                "window.ISLAND_ROLE=" + json.dumps(role) + ";",
+                "window.ISLAND_ROLE=" + json.dumps(role) + ";"
+                # Without a compositor the transparent shadow margin would show as a frame.
+                + "window.ISLAND_OPAQUE=" + json.dumps(not screen.is_composited()) + ";",
                 WebKit2.UserContentInjectedFrames.TOP_FRAME,
                 WebKit2.UserScriptInjectionTime.START,
                 None,
@@ -640,8 +642,8 @@ class Shell:
         for role, w, h, k in [
             (
                 "float",
-                76 if s["circle"] else 228,
-                76 if s["circle"] else 58,
+                76 if s["circle"] else 240,
+                76 if s["circle"] else 64,
                 s["float_scale"],
             ),
             ("menu", 420, 628, s["menu_scale"]),
