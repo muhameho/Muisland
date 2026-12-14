@@ -811,6 +811,9 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
         status(s, s.tr("Could not save your preferences"), true);
         return;
     }
+    if confirmed && !s.preview && s.settings.switch_target().desktop() {
+        profiles::allow_desktop_foreground(s.settings.provider == 1);
+    }
     s.generation += 1;
     s.edit_focus = false;
     let preview = s.preview;
@@ -943,12 +946,12 @@ pub fn begin(s: &mut State, op: Op, confirmed: bool) {
                             None
                         };
                         if desktop {
-                            profiles::close_codex_for_switch().map_err(|e| e.to_string())?;
+                            profiles::timed("codex.close", profiles::close_codex_for_switch).map_err(|e| e.to_string())?;
                         }
-                        let switched = codex::switch_for(slot, target);
+                        let switched = profiles::timed("codex.switch", || codex::switch_for(slot, target));
                         let label = tr("Switched to {name}").replace("{name}", &names[i].1);
                         if let Some(launch) = launch {
-                            if profiles::reopen_codex(&launch).is_err() {
+                            if profiles::timed("codex.reopen", || profiles::reopen_codex(&launch)).is_err() {
                                 let (account, message) = match switched {
                                     Ok(()) => (Some(i), label),
                                     Err(e) => (None, e.to_string()),

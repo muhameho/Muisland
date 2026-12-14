@@ -380,10 +380,7 @@ fn credential(index: usize) -> io::Result<Credential> {
     }
     let local = match local {
         Some(state) => state,
-        None => serde_json::from_slice(&profiles::dpapi(
-            &fs::read(dir.join("Local State"))?,
-            false,
-        )?)
+        None => serde_json::from_slice(&profiles::saved_session_file(index, "Local State")?)
         .map_err(|_| io::Error::other("Saved encryption key unavailable · save account again"))?,
     };
     for field in ["oauth:tokenCacheV2", "oauth:tokenCache"] {

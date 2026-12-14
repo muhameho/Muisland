@@ -111,6 +111,20 @@ pub fn guest_base() -> io::Result<PathBuf> {
     )
     .join("ClaudeIsland"))
 }
+/// Bounded, local phase timings only: never log identities or credential data.
+pub fn timed<T>(phase: &str, run: impl FnOnce() -> T) -> T {
+    let started = std::time::Instant::now();
+    let result = run();
+    if let Ok(root) = guest_base() {
+        use std::io::Write;
+        let path = root.join("switch-timing.log");
+        if fs::metadata(&path).is_ok_and(|m| m.len() > 65536) { let _ = fs::write(&path, b""); }
+        if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{} pid={} {phase} {}ms", crate::accounts::now(), std::process::id(), started.elapsed().as_millis());
+        }
+    }
+    result
+}
 pub fn account_dir(index: usize) -> io::Result<PathBuf> {
     Ok(base()?.join(format!("account-{index}")))
 }
@@ -406,7 +420,7 @@ pub fn claude_launch_target() -> LaunchTarget {
     LaunchTarget::Uri
 }
 pub fn reopen_claude(target: &LaunchTarget) -> io::Result<()> {
-    target.open()?;
+    timed("claude.launch", || target.open())?;
     for attempt in 0..60 {
         std::thread::sleep(std::time::Duration::from_millis(150));
         if !desktop_processes(false)?.is_empty() {
@@ -453,7 +467,7 @@ pub(crate) unsafe fn quit_menu_command(
 }
 pub fn close_claude_for_save() -> io::Result<()> {
     let launch = claude_launch_target();
-    close_and_recover(|| close_desktop(false), || launch.open())
+    timed("claude.close", || close_and_recover(|| close_desktop(false), || launch.open()))
 }
 fn close_and_recover(close: impl FnOnce() -> io::Result<()>, reopen: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     match close() {
@@ -491,7 +505,7 @@ pub fn reopen_codex(target: &LaunchTarget) -> io::Result<()> {
     }
     Ok(())
 }
-fn codex_instances() -> io::Result<Vec<(u32, u64)>> {
+pub(crate) fn codex_instances() -> io::Result<Vec<(u32, u64)>> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, FILETIME},
         System::Threading::*,
@@ -585,7 +599,14 @@ fn close_desktop(codex: bool) -> io::Result<()> {
         }
         1
     }
-    if !crate::desktop_tray::request_quit(&ids) {
+    let request = |ids: &[u32]| {
+        let sent = timed("desktop.quit-menu", || crate::desktop_tray::request_quit(ids));
+        if codex {
+            timed(if sent { "codex.quit-invoked" } else { "codex.quit-unavailable" }, || ());
+        }
+        sent
+    };
+    if !request(&ids) {
         unsafe {
             EnumWindows(Some(close_window), (&ids as *const Vec<u32>) as LPARAM);
         }
@@ -598,7 +619,9 @@ fn close_desktop(codex: bool) -> io::Result<()> {
             .map(|(id, _)| id)
             .collect::<Vec<_>>();
         if !remaining.is_empty() {
-            crate::desktop_tray::request_quit(&remaining);
+            if !request(&remaining) && codex && !desktop_processes(true)?.is_empty() {
+                return Err(io::Error::other("Codex did not accept Quit. Choose Quit from its tray icon and retry Switch. No sign-in was changed."));
+            }
         }
     }
     let wait = |limit: Duration| -> io::Result<bool> {
@@ -616,7 +639,7 @@ fn close_desktop(codex: bool) -> io::Result<()> {
             std::thread::sleep(Duration::from_millis(150));
         }
     };
-    if wait(Duration::from_secs(15))? {
+    if timed("desktop.exit-wait", || wait(Duration::from_secs(15)))? {
         return Ok(());
     }
     if codex {
@@ -631,6 +654,16 @@ pub fn claude_running() -> bool {
         .map(|p| !p.is_empty())
         .unwrap_or(true)
 }
+pub fn allow_desktop_foreground(codex: bool) {
+    // Called on the user's Switch/Save click, while MuIsland still owns
+    // foreground permission. Hiding its panel can otherwise lose that right
+    // before Electron tries to open its Quit menu in the worker.
+    if let Ok(processes) = desktop_processes(codex) {
+        for (pid, _) in processes {
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid); }
+        }
+    }
+}
 fn check_closed() -> io::Result<()> {
     if claude_running() {
         Err(io::Error::other(
@@ -644,39 +677,102 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("island-tmp");
-    fs::write(&tmp, bytes)?;
-    fs::rename(tmp, path)?;
-    Ok(())
+    // Replacing an extension aliases LOG and LOG.old (and other Chromium
+    // pairs). Give EVERY write its own sibling temp, including concurrent
+    // writes, and never truncate an existing file when creating it.
+    static PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let prefix = if let Some(prefix) = PREFIX.get() { prefix } else {
+        let nonce = crate::backup::random_key()?;
+        PREFIX.get_or_init(|| nonce[..12].iter().map(|b| format!("{b:02x}")).collect())
+    };
+    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".muisland-{prefix}-{sequence}.tmp"));
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() { let _ = fs::remove_file(&tmp); }
+    result
 }
-fn copy_encrypted(src: &Path, dst: &Path, encrypt: bool) -> io::Result<()> {
+const SESSION_PACK: &str = "session-pack.bin";
+const SNAPSHOT_LIMIT: usize = 64 * 1024 * 1024;
+fn collect_plain(src: &Path, relative: &str, files: &mut BTreeMap<String, Vec<u8>>, total: &mut usize) -> io::Result<()> {
     if src.is_dir() {
-        fs::create_dir_all(dst)?;
         for item in fs::read_dir(src)? {
             let item = item?;
             let name = item.file_name();
             if item.file_type()?.is_symlink() {
                 return Err(io::Error::other("Refusing symlink in session data"));
             }
-            copy_encrypted(&item.path(), &dst.join(name), encrypt)?;
+            let name = name.to_string_lossy();
+            collect_plain(&item.path(), &format!("{relative}/{name}"), files, total)?;
         }
     } else if src.is_file() {
-        let raw = fs::read(src)?;
-        write_atomic(dst, &dpapi(&raw, encrypt)?)?;
+        let bytes = fs::read(src)?;
+        *total = total.saturating_add(bytes.len());
+        if *total > SNAPSHOT_LIMIT { return Err(io::Error::other("Saved session is too large")); }
+        files.insert(relative.into(), bytes);
     }
     Ok(())
+}
+fn session_path(relative: &str) -> bool {
+    cloud_path(relative) && relative.split('/').next().is_some_and(|p| auth_items().contains(&p))
+}
+fn write_pack(root: &Path, files: &BTreeMap<String, Vec<u8>>) -> io::Result<()> {
+    let mut bytes = json(serde_json::to_vec(files))?;
+    let encrypted = dpapi(&bytes, true);
+    bytes.fill(0);
+    write_atomic(&root.join(SESSION_PACK), &encrypted?)
+}
+fn read_pack(root: &Path) -> io::Result<Option<BTreeMap<String, Vec<u8>>>> {
+    let path = root.join(SESSION_PACK);
+    let encrypted = match fs::read(path) { Ok(bytes) => bytes, Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(e) };
+    let mut plain = dpapi(&encrypted, false)?;
+    let decoded = serde_json::from_slice::<BTreeMap<String, Vec<u8>>>(&plain).map_err(io::Error::other);
+    plain.fill(0);
+    let files = decoded?;
+    if files.len() > 10000 || files.iter().any(|(p, _)| !session_path(p)) || files.values().map(Vec::len).sum::<usize>() > SNAPSHOT_LIMIT {
+        return Err(io::Error::other("Invalid saved session archive"));
+    }
+    Ok(Some(files))
+}
+pub(crate) fn saved_session_file(slot: usize, relative: &str) -> io::Result<Vec<u8>> {
+    if !session_path(relative) { return Err(io::Error::other("Invalid saved session path")); }
+    let root = account_dir(slot)?;
+    if let Some(mut files) = read_pack(&root)? {
+        return files.remove(relative).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Saved session file missing"));
+    }
+    dpapi(&fs::read(root.join(relative))?, false)
+}
+fn copy_packed_snapshot(source: &Path, dest: &Path) -> io::Result<()> {
+    // The outgoing capture is already encrypted. Reuse its exact bytes for
+    // rollback rather than encrypting the same live session a second time.
+    let auth = fs::read(source.join("auth.json"))?;
+    let session = fs::read(source.join(SESSION_PACK))?;
+    if dest.exists() { fs::remove_dir_all(dest)?; }
+    write_atomic(&dest.join("auth.json"), &auth)?;
+    write_atomic(&dest.join(SESSION_PACK), &session)
 }
 fn save_snapshot(source: &Path, dest: &Path) -> io::Result<()> {
     if dest.exists() {
         fs::remove_dir_all(dest)?;
     }
     fs::create_dir_all(dest)?;
+    let mut files = BTreeMap::new();
+    let mut total = 0;
     for item in auth_items() {
         let p = source.join(item);
         if p.exists() {
-            copy_encrypted(&p, &dest.join(item), true)?;
+            collect_plain(&p, item, &mut files, &mut total)?;
         }
     }
+    // One Windows protection operation for the session, rather than one per
+    // LevelDB/cookie file. The separately protected identity stays compatible.
+    write_pack(dest, &files)?;
     let config: Value = json(serde_json::from_slice(&fs::read(
         source.join("config.json"),
     )?))?;
@@ -719,28 +815,40 @@ fn restore_snapshot(snapshot: &Path, dest: &Path) -> io::Result<()> {
     }
     // Decode all data before changing Claude's files.
     let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
-    for item in auth_items() {
+    if let Some(packed) = timed("claude.restore-decode-pack", || read_pack(snapshot))? {
+        files.extend(packed.into_iter().map(|(p, bytes)| (dest.join(p), bytes)));
+    } else { for item in auth_items() {
         let folder = snapshot.join(item);
         if folder.exists() {
             collect_decrypted(&folder, &dest.join(item), &mut files)?;
         }
-    }
-    for item in auth_items() {
+    } }
+    timed("claude.restore-remove-files", || -> io::Result<()> { for item in auth_items() {
         let path = dest.join(item);
         if path.is_dir() {
             fs::remove_dir_all(path)?;
         } else if path.is_file() {
             fs::remove_file(path)?;
         }
-    }
-    for (p, b) in files {
-        write_atomic(&p, &b)?;
-    }
+    } Ok(()) })?;
+    timed("claude.restore-write-files", || write_session_files(&files))?;
     write_atomic(
         &dest.join("config.json"),
         &json(serde_json::to_vec_pretty(&config))?,
     )?;
     Ok(())
+}
+fn write_session_files(files: &[(PathBuf, Vec<u8>)]) -> io::Result<()> {
+    // All data was validated/decrypted before this point and Claude is closed.
+    // Independent files can commit concurrently; wait for EVERY writer before
+    // returning so rollback or reopening never races a remaining write.
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = files.chunks(files.len().div_ceil(8).max(1))
+            .map(|chunk| scope.spawn(move || chunk.iter().try_for_each(|(p, bytes)| write_atomic(p, bytes))))
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(io::Error::other("Session writer failed")))).collect();
+        results.into_iter().collect()
+    })
 }
 fn collect_decrypted(src: &Path, dst: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) -> io::Result<()> {
     if src.is_dir() {
@@ -956,6 +1064,13 @@ pub fn cloud_export(slot: usize) -> io::Result<BTreeMap<String, Vec<u8>>> {
     for item in cloud_roots() {
         cloud_walk(&root, item, Some(&mut files), None, &mut total)?;
     }
+    if let Some(packed) = read_pack(&root)? {
+        for (name, bytes) in packed {
+            total += bytes.len() as u64;
+            if total > CLOUD_LIMIT { return Err(io::Error::other("Saved sign-ins are too large to sync")); }
+            files.insert(name, bytes);
+        }
+    }
     Ok(files)
 }
 
@@ -967,6 +1082,10 @@ pub fn cloud_stamp(slot: usize) -> io::Result<String> {
     let mut total = 0;
     for item in cloud_roots() {
         cloud_walk(&root, item, None, Some(&mut stamp), &mut total)?;
+    }
+    if let Ok(meta) = fs::metadata(root.join(SESSION_PACK)) {
+        let changed = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|t| t.as_nanos()).unwrap_or(0);
+        stamp.push_str(&format!("{SESSION_PACK}:{}:{changed};", meta.len()));
     }
     Ok(stamp)
 }
@@ -1026,7 +1145,6 @@ fn install_snapshot(stage: &Path, dest: &Path, versions: &Path, index: usize) ->
             .as_nanos();
         let previous = versions.join(format!("account-{index}-{stamp}"));
         fs::rename(&dest, &previous)?;
-        prune_versions(versions, index);
         Some(previous)
     } else {
         None
@@ -1037,6 +1155,11 @@ fn install_snapshot(stage: &Path, dest: &Path, versions: &Path, index: usize) ->
         }
         return Err(error);
     }
+    // Retention cleanup may touch many legacy per-file snapshots. It must
+    // neither delay reopening Claude nor run before the new snapshot commits.
+    let versions = versions.to_owned();
+    let _ = std::thread::Builder::new().name("snapshot-retention".into())
+        .spawn(move || prune_versions(&versions, index));
     Ok(())
 }
 /// Superseded copies are a safety net, not an archive: keep the newest three per slot.
@@ -1067,14 +1190,15 @@ pub fn slot_holding(identity: &str, except: usize) -> Option<usize> {
 }
 /// Claude renews its session while it runs, so the copy taken at the last Save can
 /// stop working. Re-capture the signed-in account into its own slot before leaving it.
-fn refresh_current_slot(except: usize) -> io::Result<()> {
+fn refresh_current_slot(except: usize) -> io::Result<Option<usize>> {
     // Requires a usable sign-in on disk, so a signed-out Claude never replaces a good copy.
     if let Ok(identity) = crate::usage::current_account_identity() {
         if let Some(slot) = slot_holding(&identity, except) {
             capture(slot, &identity)?;
+            return Ok(Some(slot));
         }
     }
-    Ok(())
+    Ok(None)
 }
 fn clear_sign_in(dest: &Path) -> io::Result<()> {
     let mut config: Value = json(serde_json::from_slice(&fs::read(dest.join("config.json"))?))?;
@@ -1130,13 +1254,14 @@ pub fn switch(
     share_sessions: bool,
     switch_terminal: bool,
 ) -> io::Result<SwitchReport> {
-    if is_current(index).unwrap_or(false) && switch_terminal {
+    let current = timed("claude.identity", || is_current(index)).unwrap_or(false);
+    if current && switch_terminal {
         return Ok(SwitchReport {
             shared: None,
             terminal: Some(crate::cli::switch_to(index)?),
         });
     }
-    if is_current(index).unwrap_or(false) {
+    if current {
         return Err(io::Error::other("This account is already logged in."));
     }
     if !(1..=crate::accounts::MAX_ACCOUNTS).contains(&index) {
@@ -1152,10 +1277,13 @@ pub fn switch(
         crate::backup::checkpoint(&dest)?;
         check_closed()?;
     }
-    refresh_current_slot(index)?;
+    let outgoing = timed("claude.capture-outgoing", || refresh_current_slot(index))?;
     let backup = base()?.join("last-switch-backup");
-    save_snapshot(&dest, &backup)?;
-    if let Err(err) = restore_snapshot(&profile, &dest) {
+    timed("claude.switch-backup", || match outgoing {
+        Some(slot) => copy_packed_snapshot(&account_dir(slot)?, &backup),
+        None => save_snapshot(&dest, &backup),
+    })?;
+    if let Err(err) = timed("claude.restore", || restore_snapshot(&profile, &dest)) {
         let recovery = restore_snapshot(&backup, &dest);
         return Err(io::Error::other(format!(
             "Switch failed: {err}. Rollback: {}",
@@ -1170,11 +1298,11 @@ pub fn switch(
     Ok(SwitchReport {
         shared: share_sessions
             .then(|| {
-                crate::sessions::share(&dest, &base().ok()?.join("shared-sessions-replaced")).ok()
+                timed("claude.share-sessions", || crate::sessions::share(&dest, &base().ok()?.join("shared-sessions-replaced")).ok())
             })
             .flatten(),
         terminal: switch_terminal
-            .then(|| crate::cli::switch_to(index).ok())
+            .then(|| timed("claude.terminal", || crate::cli::switch_to(index).ok()))
             .flatten(),
     })
 }
@@ -1211,6 +1339,102 @@ pub fn save_and_reopen(index: usize, expected: &str, target: &LaunchTarget) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chromium_filename_pairs_restore_concurrently_without_temp_collisions() {
+        let root = std::env::temp_dir().join(format!("muisland-names-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let names = ["Local Storage/leveldb/LOG", "Local Storage/leveldb/LOG.old", "Session Storage/LOG", "Session Storage/LOG.old", "Network/Network Persistent State", "Network/Network Persistent State.bad"];
+        let files: Vec<_> = names.iter().enumerate().map(|(i, p)| (root.join(p), vec![i as u8 + 1; 128])).collect();
+        // These are the exact name pairs that forced every real restore down
+        // the old serial fallback. They must now take the parallel writer.
+        assert_eq!(files[0].0.with_extension("island-tmp"), files[1].0.with_extension("island-tmp"));
+        write_session_files(&files).unwrap();
+        for (p, bytes) in &files { assert_eq!(fs::read(p).unwrap(), *bytes); }
+        for dir in [root.join("Local Storage/leveldb"), root.join("Session Storage"), root.join("Network")] {
+            assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn parallel_session_writers_finish_before_reporting_an_error() {
+        let root = std::env::temp_dir().join(format!("muisland-writers-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("blocked"), b"not a directory").unwrap();
+        let files: Vec<_> = (0..16).map(|i| (if i == 0 { root.join("blocked/file") } else { root.join(format!("file-{i}")) }, vec![i as u8; 128])).collect();
+        assert!(write_session_files(&files).is_err());
+        for (p, bytes) in &files[2..] { assert_eq!(fs::read(p).unwrap(), *bytes); }
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn packed_sessions_keep_legacy_restore_cloud_wire_and_rollback_compatible() {
+        let root = std::env::temp_dir().join(format!("muisland-packed-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let live = root.join("live");
+        let dest = root.join("restore");
+        fs::create_dir_all(live.join("Network")).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(live.join("config.json"), br#"{"lastKnownAccountUuid":"fake-account","theme":"dark"}"#).unwrap();
+        fs::write(live.join("Local State"), b"fake-local-key").unwrap();
+        fs::write(live.join("Network/Cookies"), b"fake-session-cookie").unwrap();
+        fs::write(dest.join("config.json"), br#"{"theme":"light","lastKnownAccountUuid":"previous"}"#).unwrap();
+        select_workspace(Some(root.clone()));
+        let profile = account_dir(1).unwrap();
+        save_snapshot(&live, &profile).unwrap();
+        assert!(!fs::read(profile.join(SESSION_PACK)).unwrap().windows(19).any(|w| w == b"fake-session-cookie"));
+        assert_eq!(account_identity(1).unwrap(), "fake-account");
+        assert_eq!(saved_session_file(1, "Local State").unwrap(), b"fake-local-key");
+        let wire = cloud_export(1).unwrap();
+        assert_eq!(wire["Network/Cookies"], b"fake-session-cookie");
+        assert!(!wire.contains_key(SESSION_PACK));
+        assert!(cloud_stamp(1).unwrap().contains(SESSION_PACK));
+        copy_packed_snapshot(&profile, &root.join("rollback")).unwrap();
+        restore_snapshot(&root.join("rollback"), &dest).unwrap();
+        assert_eq!(fs::read(dest.join("Network/Cookies")).unwrap(), b"fake-session-cookie");
+        let config: Value = serde_json::from_slice(&fs::read(dest.join("config.json")).unwrap()).unwrap();
+        assert_eq!(config["theme"], "light");
+        // The old per-file layout remains importable and restorable.
+        let legacy = root.join("legacy");
+        for (p, bytes) in &wire { write_atomic(&legacy.join(p), &dpapi(bytes, true).unwrap()).unwrap(); }
+        restore_snapshot(&legacy, &dest).unwrap();
+        assert_eq!(fs::read(dest.join("Local State")).unwrap(), b"fake-local-key");
+        let before = fs::read(dest.join("config.json")).unwrap();
+        let invalid = BTreeMap::from([("../escape".into(), b"invalid".to_vec())]);
+        write_pack(&profile, &invalid).unwrap();
+        assert!(restore_snapshot(&profile, &dest).is_err());
+        assert_eq!(fs::read(dest.join("config.json")).unwrap(), before);
+        assert_eq!(fs::read(dest.join("Network/Cookies")).unwrap(), b"fake-session-cookie");
+        select_workspace(None);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    #[ignore = "diagnostic: gracefully restarts the real idle Claude without switching accounts"]
+    fn measure_real_claude_restart_and_encrypted_snapshot() {
+        assert!(claude_running());
+        let original_identity = crate::usage::current_account_identity().unwrap();
+        let launch = claude_launch_target();
+        let started = std::time::Instant::now();
+        let closed = close_claude_for_save();
+        println!("Real Claude close: {}ms, success={}", started.elapsed().as_millis(), closed.is_ok());
+        if closed.is_ok() {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("claude-timing-{}", std::process::id()));
+            let measured = timed("diagnostic.encrypted-snapshot", || save_snapshot(&find_claude().unwrap(), &root));
+            println!("Encrypted snapshot success={}", measured.is_ok());
+            if measured.is_ok() {
+                let backup = root.with_extension("rollback");
+                timed("diagnostic.reuse-backup", || copy_packed_snapshot(&root, &backup)).unwrap();
+                // Restore the JUST-captured session to the same live location:
+                // measure the full rewrite without selecting a different account.
+                let restored = timed("diagnostic.restore-same-account", || restore_snapshot(&root, &find_claude().unwrap()));
+                println!("Same-account restore success={}", restored.is_ok());
+                let _ = timed("diagnostic.share", || crate::sessions::share(&find_claude().unwrap(), &root.join("replaced")));
+                let _ = fs::remove_dir_all(&backup);
+            }
+            let _ = fs::remove_dir_all(&root);
+        }
+        let reopened = timed("diagnostic.reopen", || reopen_claude(&launch));
+        println!("Real Claude total restart: {}ms, success={}", started.elapsed().as_millis(), reopened.is_ok());
+        reopened.unwrap();
+        closed.unwrap();
+        assert_eq!(crate::usage::current_account_identity().unwrap(), original_identity);
+    }
     #[test]
     fn failed_close_reopens_original_app_and_keeps_the_operation_failed() {
         use std::cell::Cell;

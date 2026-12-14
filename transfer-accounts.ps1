@@ -120,6 +120,22 @@ function Read-ClaudeFiles([string]$Directory) {
             $files.Add($relative, [MuislandTransfer]::Unprotect([IO.File]::ReadAllBytes($file.FullName)))
         }
     }
+    $packPath = Join-Path $Directory 'session-pack.bin'
+    if (Test-Path -LiteralPath $packPath) {
+        $plain = [MuislandTransfer]::Unprotect([IO.File]::ReadAllBytes($packPath))
+        try { $packed = Read-JsonBytes $plain } finally { [Array]::Clear($plain, 0, $plain.Length) }
+        $total = 0L
+        $properties = @($packed.PSObject.Properties)
+        if ($properties.Count -gt 10000) { throw 'Invalid saved session archive.' }
+        foreach ($property in $properties) {
+            $relative = $property.Name
+            if (-not (Test-AuthPath $relative) -or $relative.Split('/')[0] -notin @('Local State', 'Network', 'Local Storage', 'Session Storage', 'Cookies', 'Cookies-wal', 'Cookies-shm', 'Cookies-journal')) { throw 'Invalid saved session path.' }
+            $bytes = [byte[]]$property.Value
+            $total += $bytes.Length
+            if ($total -gt 67108864) { throw 'Saved session is too large.' }
+            $files[$relative] = $bytes
+        }
+    }
     ,$files
 }
 function Convert-ChromiumKey($Files, [bool]$Importing, [string]$PortableKey) {
