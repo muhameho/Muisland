@@ -238,7 +238,7 @@ The island morphs into the panel with spring physics, pages slide in the directi
 
 ## Usage and privacy
 
-Usage refreshes automatically: approximately every **30 seconds** for the active account and **2 minutes** for other saved accounts. This is polling, not a server-pushed live stream. Windows polls the selected provider tab and schedules a new read when you change tabs; Linux polls saved profiles for both providers. Errors trigger backoff, rate limits honor `Retry-After`, and expired authentication pauses retries. A missing reading is shown as unavailable rather than 0%.
+Usage refreshes automatically: approximately every **75 seconds** for the active Claude account, **30 seconds** for the active Codex account on Windows (**75 seconds** on Linux), and every **2 minutes** on Windows or **5 minutes** on Linux for other saved accounts. This is polling, not a server-pushed live stream. Windows polls the selected provider tab and schedules a new read when you change tabs; Linux polls saved profiles for both providers. Errors trigger backoff and expired authentication pauses retries. Anthropic often rejects a usage read (HTTP 429); Muisland waits at least as long as `Retry-After` asks, retries at the normal pace, and slows down only after several rejections in a row. Until a read succeeds, the last reading stays visible, for up to about 30 minutes on Windows. A missing reading is shown as unavailable rather than 0%.
 
 Percentages mean **quota consumed**. Reset countdowns indicate when the quota resets, not guaranteed remaining working hours.
 
