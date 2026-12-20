@@ -330,12 +330,21 @@ impl State {
             .and_then(|i| self.settings.accounts.get(i))
             .and_then(|a| a.usage.as_ref())
     }
+    /// A failed refresh (a rate limit, a dropped connection) keeps the last
+    /// reading on screen; only its age or a passed reset makes it wrong.
     pub fn active_usage_stale(&self) -> bool {
         let Some(i) = self.active else { return false };
         let Some(u) = self.settings.accounts.get(i).and_then(|a| a.usage.as_ref()) else { return false };
-        self.usage_errors.get(i).is_some_and(|e| !e.is_empty())
-            || accounts::now().saturating_sub(u.updated) > 300
+        accounts::now().saturating_sub(u.updated) > polling::SHOW_SECONDS
             || [&u.session, &u.weekly].into_iter().flatten().any(|w| w.resets.is_some_and(|r| r <= accounts::now()))
+    }
+    /// Why this account's usage is unavailable. One rejected refresh is not
+    /// worth reporting while the last reading is still recent.
+    pub fn usage_problem(&self, i: usize) -> Option<&str> {
+        let error = self.usage_errors.get(i).filter(|e| !e.is_empty())?;
+        let recent = self.settings.accounts.get(i).and_then(|a| a.usage.as_ref())
+            .is_some_and(|u| accounts::now().saturating_sub(u.updated) <= 300);
+        (!recent).then_some(error.as_str())
     }
     /// Percentage shown on the floating island for the chosen metric.
     pub fn metric(&self) -> Option<f64> {
@@ -776,7 +785,7 @@ fn sync(s: &mut State) {
                     .get(&slot)
                     .cloned()
                     .unwrap_or_default()
-                    .due(now, active_slot == Some(slot))
+                    .due(now, polling::pace(provider, active_slot == Some(slot)))
                 {
                     let sample = (
                         slot,
@@ -2417,12 +2426,13 @@ unsafe fn frame(hwnd: HWND, s: &mut State) -> bool {
             if s.identities.get(i).and_then(|i| i.as_ref()) != Some(&id) {
                 continue;
             }
+            let pace = polling::pace(s.settings.provider, s.active == Some(i));
             match result {
                 Ok(u) => {
                     s.polls
                         .entry(slot)
                         .or_default()
-                        .success(t, s.active == Some(i));
+                        .success(t, pace);
                     s.settings.accounts[i].usage = Some(u);
                     s.usage_errors[i].clear();
                     measurements = true
@@ -2430,7 +2440,7 @@ unsafe fn frame(hwnd: HWND, s: &mut State) -> bool {
                 Err(e) => {
                     s.polls.entry(slot).or_default().failure(
                         t,
-                        s.active == Some(i),
+                        pace,
                         e.retry_after,
                         e.auth_required,
                     );
@@ -3812,17 +3822,23 @@ mod tests {
         assert!(receiver.recv_timeout(std::time::Duration::from_secs(2)).unwrap().complete);
     }
     #[test]
-    fn floating_usage_rejects_stale_errors_and_expired_windows() {
+    fn floating_usage_survives_failed_refreshes_but_not_old_or_reset_windows() {
         let mut s = initial(true, 0., 0);
         s.active = Some(0);
         let usage = s.settings.accounts[0].usage.as_mut().unwrap();
         usage.updated = accounts::now();
         for w in [&mut usage.session, &mut usage.weekly].into_iter().flatten() { w.resets = Some(accounts::now() + 600); }
         assert!(s.active_usage().is_some());
-        s.usage_errors[0] = "expired".into();
-        assert!(s.active_usage().is_none());
-        s.usage_errors[0].clear();
-        s.settings.accounts[0].usage.as_mut().unwrap().updated = accounts::now() - 301;
+        s.settings.reduced_motion = true;
+        s.usage_errors[0] = "Rate limited".into();
+        assert!(s.usage_problem(0).is_none());
+        s.settings.accounts[0].usage.as_mut().unwrap().updated = accounts::now() - 600;
+        animate(&mut s, 0.016, 0.);
+        assert!(s.active_usage().is_some());
+        assert_eq!(s.usage_problem(0), Some("Rate limited"));
+        // The circle and the tray icon both draw this number.
+        assert!(s.metric().is_some());
+        s.settings.accounts[0].usage.as_mut().unwrap().updated = accounts::now() - polling::SHOW_SECONDS - 1;
         assert!(s.active_usage().is_none());
         let u = s.settings.accounts[0].usage.as_mut().unwrap();
         u.updated = accounts::now();

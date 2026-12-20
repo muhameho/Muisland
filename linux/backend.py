@@ -534,7 +534,8 @@ def codex_usage(auth):
 
 
 # The usage service rate-limits per credential, and Claude Desktop polls it too.
-ACTIVE_SECONDS = 60
+# Anthropic rejects most usage reads made every 30 seconds, few every 75.
+ACTIVE_SECONDS = 75
 OTHER_SECONDS = 300
 
 
@@ -1917,8 +1918,10 @@ class Service:
                     if rejected:
                         delay = 900
                     elif isinstance(e, urllib.error.HTTPError) and e.code == 429:
+                        # Routine: the server rejects many reads and usually allows
+                        # an immediate retry. Slow down only if it persists.
                         delay = max(
-                            delay,
+                            min(900, base * 2 ** min(max(count - 5, 0), 3)),
                             retry_after_seconds(e.headers.get("Retry-After")) or 0,
                         )
                     self.next_poll[key] = time.monotonic() + delay
@@ -1957,6 +1960,17 @@ class Service:
                                 "Showing a recent Claude local sample; reset time is unavailable. "
                                 + message
                             )
+                        elif (
+                            isinstance(e, urllib.error.HTTPError)
+                            and e.code == 429
+                            and account is not None
+                            and time.time()
+                            - (account.get("usage") or {}).get("updated", 0)
+                            <= 300
+                        ):
+                            # One rejected refresh is not worth reporting while
+                            # the last reading is still recent.
+                            self.errors.pop(key, None)
                         else:
                             self.errors[key] = message
 

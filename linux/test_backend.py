@@ -809,6 +809,51 @@ class LinuxBackendTests(unittest.TestCase):
                 service.poll()
             self.assertIn("HTTP 401", service.state()["accounts"][0]["error"])
 
+    def test_brief_rate_limits_keep_the_pace_and_the_last_reading(self):
+        import time
+        from urllib.error import HTTPError
+
+        home = self.claude_home("first")
+        config = json.loads((home / "config.json").read_bytes())
+        config["oauth:tokenCache"] = "mocked-api-credential-fixture"
+        (home / "config.json").write_bytes(backend.encoded(config))
+        service = backend.Service(vault=self.vault, network=True)
+        patches = self.claude_patches(home)
+        key = ("claude", 1)
+        limited = HTTPError(
+            "https://api.anthropic.com", 429, "", {"Retry-After": "0"}, None
+        )
+        reading = {
+            "session": {"used": 41, "resets": None},
+            "weekly": {"used": 17, "resets": None},
+            "plan": "pro",
+            "updated": int(time.time()),
+        }
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            service.handle("add")
+            service.handle("save", {"slot": 1, "confirmed": True})
+            service.next_poll.clear()
+            with patch.object(backend, "claude_usage", return_value=dict(reading)):
+                service.poll()
+            delays = []
+            with patch.object(backend, "claude_usage", side_effect=limited):
+                for _ in range(10):
+                    service.next_poll.clear()
+                    service.poll()
+                    delays.append(service.next_poll[key] - time.monotonic())
+            row = service.state()["accounts"][0]
+            self.assertFalse(row["error"])
+            self.assertEqual(row["usage"]["session"]["used"], 41)
+            for delay in delays[:5]:
+                self.assertLessEqual(delay, backend.ACTIVE_SECONDS)
+            self.assertGreater(delays[-1], backend.ACTIVE_SECONDS * 7)
+            # Once the reading is old, the failure is reported.
+            service.settings["claude"][0]["usage"]["updated"] -= 301
+            with patch.object(backend, "claude_usage", side_effect=limited):
+                service.next_poll.clear()
+                service.poll()
+            self.assertIn("HTTP 429", service.state()["accounts"][0]["error"])
+
     def test_retry_after_and_cache_shape_are_safe(self):
         self.assertEqual(backend.retry_after_seconds("120"), 120)
         self.assertEqual(

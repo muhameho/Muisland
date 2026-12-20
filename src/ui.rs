@@ -1169,10 +1169,7 @@ fn draw_footer(c: &mut C, s: &State, _m: &mut Mem) {
     } else if !s.network_allowed {
         (t.muted, s.tr("Usage updates paused").into())
     } else if let Some(u) = s.active_usage() {
-        let fresh = s
-            .active
-            .and_then(|i| s.usage_errors.get(i))
-            .is_some_and(|e| e.is_empty());
+        let fresh = s.active.is_some_and(|i| s.usage_problem(i).is_none());
         (
             if fresh { t.good } else { t.warn },
             s.tr("Live · updated {age}")
@@ -1990,14 +1987,14 @@ fn account_card(c: &mut C, s: &State, m: &mut Mem, i: usize, b: R) {
     } else if !s.saved.get(i).copied().unwrap_or(false) {
         s.tr("Not saved · Save to link").into()
     } else if let Some(u) = &a.usage {
-        let stale = !s.usage_errors.get(i).is_none_or(|e| e.is_empty());
+        let stale = s.usage_problem(i).is_some();
         format!(
             "{} · {}{}",
             s.tr(if active { "Active" } else { "Saved" }),
             age(s, accounts::now().saturating_sub(u.updated)),
             if stale { s.tr(" · stale") } else { "" }
         )
-    } else if !s.usage_errors.get(i).is_none_or(|e| e.is_empty()) {
+    } else if s.usage_problem(i).is_some() {
         s.tr("Usage unavailable · see details").into()
     } else if s.network_allowed {
         s.tr("Saved · reading usage…").into()
@@ -2240,7 +2237,7 @@ fn details(c: &mut C, s: &State, m: &mut Mem, i: usize, current: bool) {
     } else {
         s.tr("Updates automatically from your Claude session.")
     };
-    if let Some(error) = s.usage_errors.get(i).filter(|e| !e.is_empty()) {
+    if let Some(error) = s.usage_problem(i) {
         c.paragraph(
             error,
             r(PAD, y, PW - 2. * PAD, 40.),
@@ -3265,7 +3262,9 @@ pub fn draw_bubble(
         t.text,
         Align::Start,
     );
+    let failing = s.active.is_some_and(|i| s.usage_problem(i).is_some());
     let caption = match u {
+        Some(u) if failing => format!("{} · {}", s.provider_name(), age(s, accounts::now().saturating_sub(u.updated))),
         Some(u) if !u.plan.is_empty() => format!("{} · {}", s.provider_name(), u.plan),
         Some(_) => s.provider_name().to_string(),
         None if s.active_usage_stale() => s.tr("Usage is out of date").into(),
